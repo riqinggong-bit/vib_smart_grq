@@ -1,4 +1,5 @@
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),dns=require('dns').promises,net=require('net');
+const database=require('./database');
 const root=__dirname;if(fs.existsSync(path.join(root,'.env')))process.loadEnvFile(path.join(root,'.env'));
 const model=process.env.GEMINI_MODEL||process.env.OPENAI_MODEL||'gpt-4.1-mini',isGemini=model.startsWith('gemini-');
 const apiKey=()=>isGemini?(process.env.GEMINI_API_KEY||process.env.OPENAI_API_KEY):process.env.OPENAI_API_KEY;
@@ -14,6 +15,42 @@ const requestLimit=Math.max(1,Number(process.env.REQUESTS_PER_HOUR)||30),rateWin
 const geminiImageSearchModel=process.env.GEMINI_IMAGE_SEARCH_MODEL||'gemini-3.1-flash-image';
 const groundedImageCache=new Map();
 const groundedImageTtl=6*60*60*1000;
+
+function projectUser(req){
+ const value=String(req.headers['x-liquid-user']||'').trim();
+ return /^[a-zA-Z0-9._:-]{12,128}$/.test(value)?value:'';
+}
+
+function persistedPage(value){
+ const page=structuredClone(value);
+ let embeddedBytes=0;
+
+ for(const section of page?.sections||[]){
+  for(const media of section?.media||[]){
+   const match=String(media?.url||'').match(/^\/api\/grounded-product-image\/([a-f0-9-]+)$/i);
+   if(!match)continue;
+   const cached=groundedImageCache.get(match[1]);
+   if(!cached||embeddedBytes+cached.buffer.length>8*1024*1024)continue;
+   embeddedBytes+=cached.buffer.length;
+   media.url=`data:${cached.mimeType||'image/jpeg'};base64,${cached.buffer.toString('base64')}`;
+  }
+ }
+
+ return page;
+}
+
+function selectedImages(page){
+ return (page?.sections||[])
+  .flatMap(section=>section?.media||[])
+  .filter(media=>media?.url)
+  .map(media=>({
+   entity:media.entity||media.title||'',
+   imageUrl:String(media.url).startsWith('data:')?'':media.url,
+   embedded:String(media.url).startsWith('data:'),
+   sourceUrl:media.sourceUrl||'',
+   source:media.source||''
+  }));
+}
 
 const layouts=['hand','terminal','magazine','ice','minimal','app','neon'];
 const types=['narrative','steps','cards','table','checklist','timeline','comparison','calculator','barChart','image','image_gallery','product_image'];
@@ -1152,6 +1189,44 @@ function marketplaceLabel(raw=''){
   if(host.includes('tmall.com'))return'天猫';
  }catch{}
  return'电商平台';
+}
+
+function marketplaceResults(html,channel){
+ const normalized=String(html||'')
+  .replace(/\\u002f/gi,'/')
+  .replace(/\\\//g,'/')
+  .replace(/&amp;/gi,'&');
+ const out=[];
+ const seen=new Set();
+ const pattern=channel==='jd'
+  ? /(?:https?:)?\/\/item\.jd\.com\/(\d+)\.html/gi
+  : /(?:https?:)?\/\/(?:item\.taobao\.com|detail\.tmall\.com)\/item\.htm\?[^"'\s<>]{0,500}/gi;
+ let match;
+
+ while((match=pattern.exec(normalized))&&out.length<12){
+  let url=match[0].startsWith('//')?`https:${match[0]}`:match[0];
+
+  if(channel==='jd'){
+   url=`https://item.jd.com/${match[1]}.html`;
+  }else{
+   try{
+    const parsed=new URL(url);
+    const id=parsed.searchParams.get('id');
+    if(!id||!/^[A-Za-z0-9_-]+$/.test(id))continue;
+    url=`https://${parsed.hostname}/item.htm?id=${encodeURIComponent(id)}`;
+   }catch{
+    continue;
+   }
+  }
+
+  if(seen.has(url))continue;
+  seen.add(url);
+  const window=normalized.slice(Math.max(0,match.index-500),Math.min(normalized.length,pattern.lastIndex+500));
+  const context=clean(`${stripTags(window)} ${decodeHtml(window)}`,500);
+  out.push({url,title:context,snippet:context,engine:channel});
+ }
+
+ return out;
 }
 
 async function inspectProductPage(sourceUrl,entity,minScore=55){
@@ -2886,6 +2961,104 @@ function createServer(){
    const route=
     req.url.split('?')[0];
 
+   if(route==='/api/projects'||route.startsWith('/api/projects/')){
+    const userId=projectUser(req);
+
+    if(!database.enabled()){
+     return send(res,503,{error:'历史页面数据库尚未配置。'});
+    }
+
+    if(!userId){
+     return send(res,401,{error:'缺少有效的用户标识。'});
+    }
+
+    const id=route.startsWith('/api/projects/')
+     ? decodeURIComponent(route.slice('/api/projects/'.length))
+     : '';
+
+    if(id&&!/^[a-f0-9-]{36}$/i.test(id)){
+     return send(res,400,{error:'历史页面 ID 无效。'});
+    }
+
+    if(req.method==='GET'&&route==='/api/projects'){
+     database.listProjects(userId)
+      .then(projects=>send(res,200,{projects}))
+      .catch(error=>{
+       console.error('[projects:list]',error);
+       send(res,503,{error:'暂时无法读取历史页面。'});
+      });
+     return;
+    }
+
+    if(req.method==='GET'&&id){
+     database.getProject(userId,id)
+      .then(project=>project
+       ? send(res,200,project)
+       : send(res,404,{error:'没有找到这个历史页面。'}))
+      .catch(error=>{
+       console.error('[projects:get]',error);
+       send(res,503,{error:'暂时无法打开历史页面。'});
+      });
+     return;
+    }
+
+    if(req.method==='DELETE'&&id){
+     database.deleteProject(userId,id)
+      .then(deleted=>deleted
+       ? send(res,200,{deleted:true})
+       : send(res,404,{error:'没有找到这个历史页面。'}))
+      .catch(error=>{
+       console.error('[projects:delete]',error);
+       send(res,503,{error:'暂时无法删除历史页面。'});
+      });
+     return;
+    }
+
+    if(req.method==='POST'&&route==='/api/projects'){
+     return body(req,res,async raw=>{
+      try{
+       const payload=JSON.parse(raw||'{}');
+       const session=sessions.get(String(payload.sessionId||''));
+       const variantIndex=Number(payload.variantIndex);
+
+       if(!session||!Number.isInteger(variantIndex)||variantIndex<0||variantIndex>6){
+        return send(res,410,{error:'当前生成方案已经过期，请重新生成后再保存。'});
+       }
+
+       const generated=await Promise.resolve(session.pages.get(variantIndex));
+       if(!generated){
+        return send(res,409,{error:'请先打开并生成这个页面，再保存。'});
+       }
+
+       const page=persistedPage(generated);
+       const projectId=/^[a-f0-9-]{36}$/i.test(String(payload.projectId||''))
+        ? payload.projectId
+        : crypto.randomUUID();
+       const variant=session.plan.variants[variantIndex];
+       const project=await database.saveProject({
+        id:projectId,
+        userId,
+        username:String(req.headers['x-liquid-username']||'').trim().slice(0,120),
+        title:page.title||session.plan.title||'未命名页面',
+        query:session.query,
+        variantIndex,
+        layout:variant?.layout||'minimal',
+        plan:session.plan,
+        page,
+        selectedImages:selectedImages(page)
+       });
+
+       return send(res,200,project);
+      }catch(error){
+       console.error('[projects:save]',error);
+       return send(res,503,{error:'暂时无法保存历史页面。'});
+      }
+     });
+    }
+
+    return send(res,405,{error:'不支持的历史页面操作。'});
+   }
+
    if(
     req.method==='GET'&&
     route.startsWith('/api/grounded-product-image/')
@@ -3015,7 +3188,9 @@ function createServer(){
       closeAIBase:
        isCloseAI
         ? closeAIBase
-        : undefined
+        : undefined,
+      historyEnabled:
+       database.enabled()
      }
     );
    }
@@ -3421,5 +3596,7 @@ module.exports={
  createServer,
  parsePage,
  parsePlan,
- allowRequest
+ allowRequest,
+ marketplaceResults,
+ productMatchScore
 };

@@ -24,15 +24,37 @@ const clip=(v,n)=>{
 
 const imageFiles=[];
 let plan,page,query='',active=-1,busy=false,checks=new Set();
+let currentProjectId='',historyLoaded=false,historyEnabled=false;
 
 const pages=new Map();
 const checksets=new Map();
 const controls=new Map();
 
 const storeKey='liquid-web-v7';
+const userKey='liquid-web-user';
+
+function userId(){
+  let value=localStorage.getItem(userKey);
+
+  if(!value){
+    value=crypto.randomUUID();
+    localStorage.setItem(userKey,value);
+  }
+
+  return value;
+}
+
+function userHeaders(extra={}){
+  return {
+    ...extra,
+    'X-Liquid-User':userId()
+  };
+}
+
+$('#history-open').hidden=true;
 
 function go(id){
-  ['start','selection','result'].forEach(x=>{
+  ['start','selection','result','history'].forEach(x=>{
     $('#'+x).classList.toggle(
       'hidden',
       x!==id
@@ -60,6 +82,7 @@ function save(){
         controls
       ),
       active,
+      currentProjectId,
       showResult:
         !$('#result')
           .classList
@@ -1098,12 +1121,22 @@ function renderToolbar(label){
         ${esc(label)}
       </span>
 
-      <button
-        id="fresh"
-        class="back"
-      >
-        新建 Query ＋
-      </button>
+      <div class="result-toolbar-actions">
+        <button
+          id="save-page"
+          class="toolbar-save"
+          ${historyEnabled?'':'hidden'}
+        >
+          ${historyLoaded?'已保存':'保存页面'}
+        </button>
+
+        <button
+          id="fresh"
+          class="back"
+        >
+          新建 Query ＋
+        </button>
+      </div>
     </header>
   `;
 }
@@ -3127,12 +3160,21 @@ function bindResultEvents(){
     });
 
   $('#back').onclick=()=>{
-    go('selection');
-    save();
+    if(historyLoaded){
+      openHistory();
+    }else{
+      go('selection');
+      save();
+    }
   };
 
   $('#fresh').onclick=
     reset;
+
+  const saveButton=$('#save-page');
+  if(saveButton){
+    saveButton.onclick=saveCurrentProject;
+  }
 
   $('#result').oninput=e=>{
     if(
@@ -3432,6 +3474,8 @@ function reset(){
   page=null;
   query='';
   active=-1;
+  currentProjectId='';
+  historyLoaded=false;
 
   pages.clear();
   checksets.clear();
@@ -3740,6 +3784,9 @@ $('#query-form').onsubmit=
 
       query=q;
 
+      currentProjectId='';
+      historyLoaded=false;
+
       pages.clear();
 
       $('#selection-title')
@@ -3777,6 +3824,158 @@ $('#query-form').onsubmit=
   };
 
 /* =========================================================
+   Persistent history
+========================================================= */
+
+async function saveCurrentProject(){
+  const button=$('#save-page');
+
+  if(historyLoaded){
+    openHistory();
+    return;
+  }
+
+  if(!plan?.sessionId||!Number.isInteger(active)){
+    return;
+  }
+
+  button.disabled=true;
+  button.textContent='正在保存…';
+
+  try{
+    const response=await fetch('/api/projects',{
+      method:'POST',
+      headers:userHeaders({
+        'Content-Type':'application/json'
+      }),
+      body:JSON.stringify({
+        sessionId:plan.sessionId,
+        variantIndex:active,
+        projectId:currentProjectId||undefined
+      })
+    });
+    const data=await response.json();
+
+    if(!response.ok){
+      throw Error(data.error||'保存失败。');
+    }
+
+    currentProjectId=data.id;
+    button.textContent='✓ 已保存';
+    save();
+  }catch(error){
+    button.textContent='保存页面';
+    alert(error.message);
+  }finally{
+    button.disabled=false;
+  }
+}
+
+function historyCard(project){
+  const date=new Date(project.updatedAt||project.createdAt);
+  const layout=layouts[project.layout]?.[0]||project.layout||'生成页面';
+
+  return `
+    <article class="history-card" data-project="${esc(project.id)}">
+      <div class="history-card-preview">
+        <span>${esc(layout)}</span>
+        <b>${esc(clip(project.title,36))}</b>
+      </div>
+      <div class="history-card-copy">
+        <time>${esc(Number.isNaN(date.getTime())?'':date.toLocaleString('zh-CN'))}</time>
+        <h2>${esc(project.title)}</h2>
+        <p>${esc(clip(project.query,110))}</p>
+        <div>
+          <button data-open-project="${esc(project.id)}">查看页面</button>
+          <button class="danger" data-delete-project="${esc(project.id)}">删除</button>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+async function openHistory(){
+  go('history');
+  const status=$('#history-status');
+  const list=$('#history-list');
+  status.textContent='正在读取历史页面…';
+  list.innerHTML='';
+
+  try{
+    const response=await fetch('/api/projects',{
+      headers:userHeaders()
+    });
+    const data=await response.json();
+
+    if(!response.ok){
+      throw Error(data.error||'无法读取历史页面。');
+    }
+
+    status.textContent=data.projects.length
+      ? `共 ${data.projects.length} 个已保存页面`
+      : '还没有保存过页面。';
+    list.innerHTML=data.projects.map(historyCard).join('');
+  }catch(error){
+    status.textContent=error.message;
+  }
+}
+
+async function openSavedProject(id){
+  const status=$('#history-status');
+  status.textContent='正在打开页面…';
+
+  try{
+    const response=await fetch('/api/projects/'+encodeURIComponent(id),{
+      headers:userHeaders()
+    });
+    const data=await response.json();
+
+    if(!response.ok){
+      throw Error(data.error||'无法打开历史页面。');
+    }
+
+    plan=data.plan;
+    query=data.query;
+    active=data.variantIndex;
+    page=data.page;
+    currentProjectId=data.id;
+    historyLoaded=true;
+    pages.clear();
+    pages.set(active,page);
+    checks=new Set();
+    $('#query').value=query;
+    show();
+  }catch(error){
+    status.textContent=error.message;
+  }
+}
+
+$('#history-open').onclick=openHistory;
+$('#history-back').onclick=()=>go('start');
+$('#history-new').onclick=reset;
+$('#history-list').onclick=async event=>{
+  const open=event.target.closest('[data-open-project]');
+  if(open){
+    await openSavedProject(open.dataset.openProject);
+    return;
+  }
+
+  const remove=event.target.closest('[data-delete-project]');
+  if(!remove||!confirm('确定删除这个历史页面吗？'))return;
+
+  const response=await fetch(
+    '/api/projects/'+encodeURIComponent(remove.dataset.deleteProject),
+    {method:'DELETE',headers:userHeaders()}
+  );
+  if(response.ok){
+    await openHistory();
+  }else{
+    const data=await response.json();
+    $('#history-status').textContent=data.error||'删除失败。';
+  }
+};
+
+/* =========================================================
    Restore
 ========================================================= */
 
@@ -3800,6 +3999,11 @@ async function restore(){
 
   query=
     s.query||'';
+
+  currentProjectId=
+    s.currentProjectId||'';
+
+  historyLoaded=false;
 
   $('#query').value=
     query;
@@ -3908,6 +4112,11 @@ fetch('/api/health')
     r=>r.json()
   )
   .then(s=>{
+    historyEnabled=Boolean(s.historyEnabled);
+    $('#history-open').hidden=!historyEnabled;
+    const saveButton=$('#save-page');
+    if(saveButton)saveButton.hidden=!historyEnabled;
+
     $('#connection').textContent=
       s.ready
         ? '● 模型已连接 · 内容统一 · 七种形态'

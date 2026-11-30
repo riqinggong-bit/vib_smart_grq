@@ -19,3 +19,5 @@ services:
         value: false
       - key: REQUESTS_PER_HOUR
         value: 30
+      - key: DATABASE_URL
+        sync: false
