@@ -54,6 +54,97 @@ function userHeaders(extra={}){
 
 $('#history-open').hidden=true;
 
+let accountUser=null;
+const accountButton=document.createElement('button');
+accountButton.id='account-open';
+accountButton.className='account-entry';
+accountButton.type='button';
+accountButton.textContent='登录 GEO 账号';
+document.body.append(accountButton);
+
+function updateAccount(user){
+  accountUser=user||null;
+  const signedIn=Boolean(accountUser);
+  $('#account-login').hidden=signedIn;
+  $('#account-profile').hidden=!signedIn;
+  accountButton.textContent=signedIn
+    ? accountUser.displayName||accountUser.username||'已登录'
+    : '登录 GEO 账号';
+  accountButton.title=signedIn?'查看 GEO 账号':'登录 GEO 账号';
+  if(signedIn){
+    $('#account-name').textContent=
+      accountUser.displayName||accountUser.username||'GEO 用户';
+    $('#account-identity').textContent=
+      accountUser.username||accountUser.email||`ID: ${accountUser.id}`;
+  }
+}
+
+async function loadAccount(){
+  try{
+    const response=await fetch('/api/account/me');
+    const data=await response.json();
+    updateAccount(response.ok&&data.authenticated?data.user:null);
+  }catch{
+    updateAccount(null);
+  }
+}
+
+accountButton.onclick=()=>$('#account-dialog').showModal();
+$('#account-close').onclick=()=>$('#account-dialog').close();
+$('#account-dialog').onclick=event=>{
+  if(event.target===$('#account-dialog'))$('#account-dialog').close();
+};
+
+$('#account-form').onsubmit=async event=>{
+  event.preventDefault();
+  const submit=$('#account-submit');
+  const error=$('#account-error');
+  error.textContent='';
+  submit.disabled=true;
+  submit.textContent='正在登录…';
+  try{
+    const response=await fetch('/api/account/login',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        username:$('#account-username').value.trim(),
+        password:$('#account-password').value
+      })
+    });
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'登录失败。');
+    updateAccount(data.user);
+    $('#account-password').value='';
+    currentProjectId='';
+    projectHasPage=false;
+    save();
+    autoSaveCurrentProject();
+    $('#account-dialog').close();
+  }catch(loginError){
+    error.textContent=loginError.message;
+  }finally{
+    submit.disabled=false;
+    submit.textContent='登录';
+  }
+};
+
+$('#account-logout').onclick=async()=>{
+  const button=$('#account-logout');
+  button.disabled=true;
+  try{
+    await fetch('/api/account/logout',{method:'POST'});
+    updateAccount(null);
+    currentProjectId='';
+    projectHasPage=false;
+    save();
+    $('#account-dialog').close();
+  }finally{
+    button.disabled=false;
+  }
+};
+
+loadAccount();
+
 function go(id){
   ['start','selection','result','history'].forEach(x=>{
     $('#'+x).classList.toggle(
