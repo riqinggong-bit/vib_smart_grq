@@ -38,8 +38,6 @@ function cookies(req){
 
 function accountSession(req){
  const id=cookies(req)[accountCookie];
- const signed=id?readSignedAccountSession(id):null;
- if(signed)return signed;
  const session=id?accountSessions.get(id):null;
  if(!session)return null;
  if(Date.now()-session.created>accountSessionTtl){
@@ -47,36 +45,6 @@ function accountSession(req){
   return null;
  }
  return session;
-}
-
-function accountSessionSecret(){
- return String(
-  process.env.ACCOUNT_SESSION_SECRET||
-  process.env.GEMINI_API_KEY||
-  process.env.OPENAI_API_KEY||
-  'liquid-local-session-secret'
- );
-}
-
-function signAccountSession(session){
- const payload=Buffer.from(JSON.stringify(session)).toString('base64url');
- const signature=crypto.createHmac('sha256',accountSessionSecret()).update(payload).digest('base64url');
- return `${payload}.${signature}`;
-}
-
-function readSignedAccountSession(value){
- try{
-  const[payload,signature]=String(value||'').split('.');
-  if(!payload||!signature)return null;
-  const expected=crypto.createHmac('sha256',accountSessionSecret()).update(payload).digest();
-  const actual=Buffer.from(signature,'base64url');
-  if(actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected))return null;
-  const session=JSON.parse(Buffer.from(payload,'base64url').toString('utf8'));
-  if(!session?.userId||!session?.user||Date.now()-Number(session.created)>accountSessionTtl)return null;
-  return session;
- }catch{
-  return null;
- }
 }
 
 function userIdentity(user){
@@ -97,10 +65,11 @@ function publicUser(user={}){
 }
 
 function createAccountSession(req,res,{token='',user,source='password'}){
- const session=signAccountSession({
-  userId:user.id,user,source,created:Date.now()
+ const sessionId=crypto.randomUUID();
+ accountSessions.set(sessionId,{
+  token:String(token),userId:user.id,user,source,created:Date.now()
  });
- res.setHeader('Set-Cookie',sessionCookie(req,session,86400));
+ res.setHeader('Set-Cookie',sessionCookie(req,sessionId,86400));
 }
 
 function projectUsername(req){
@@ -3158,7 +3127,25 @@ function createServer(){
    if(route==='/api/account/me'&&req.method==='GET'){
     const session=accountSession(req);
     if(!session)return send(res,401,{authenticated:false});
-    return send(res,200,{authenticated:true,user:session.user,metaVerified:true});
+    if(session.source==='sso'){
+     return send(res,200,{authenticated:true,user:session.user,metaVerified:true});
+    }
+    fetch(`${geoAccountBase}/api/geo/meta`,{
+     headers:{Authorization:`Bearer ${session.token}`,'Content-Type':'application/json'},
+     signal:AbortSignal.timeout(10000)
+    }).then(async response=>{
+     const data=await response.json();
+     if(!response.ok||data?.code!==0){
+      for(const[id,value]of accountSessions)if(value===session)accountSessions.delete(id);
+      res.setHeader('Set-Cookie',sessionCookie(req,'',0));
+      return send(res,401,{authenticated:false});
+     }
+     return send(res,200,{authenticated:true,user:session.user,metaVerified:true});
+    }).catch(error=>{
+     console.error('[account:me]',error);
+     send(res,502,{error:'暂时无法验证 GEO 登录状态。'});
+    });
+    return;
    }
 
    if(route==='/api/account/logout'&&req.method==='POST'){
@@ -3812,8 +3799,6 @@ module.exports={
  parsePlan,
  allowRequest,
  resumeProject,
- signAccountSession,
- readSignedAccountSession,
  marketplaceResults,
  productMatchScore
 };

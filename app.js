@@ -17,19 +17,6 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({
   "'":'&#39;'
 }[c]));
 
-// GEO embeds this app below /liquid-proxy. Keep API requests inside that
-// proxy instead of accidentally sending root /api requests to the GEO app.
-const nativeFetch=globalThis.fetch.bind(globalThis);
-const apiPrefix=location.pathname.startsWith('/liquid-proxy')
-  ? '/liquid-proxy'
-  : '';
-globalThis.fetch=(input,options)=>{
-  const target=typeof input==='string'&&input.startsWith('/api/')
-    ? apiPrefix+input
-    : input;
-  return nativeFetch(target,options);
-};
-
 const clip=(v,n)=>{
   const s=String(v||'').replace(/\s+/g,' ').trim();
   return s.length>n?s.slice(0,n-1)+'…':s;
@@ -47,32 +34,11 @@ const controls=new Map();
 const storeKey='liquid-web-v7';
 const userKey='liquid-web-user';
 
-function randomUuid(){
-  const browserCrypto=globalThis.crypto;
-
-  if(typeof browserCrypto?.randomUUID==='function'){
-    return browserCrypto.randomUUID();
-  }
-
-  if(typeof browserCrypto?.getRandomValues==='function'){
-    const bytes=browserCrypto.getRandomValues(new Uint8Array(16));
-    bytes[6]=(bytes[6]&15)|64;
-    bytes[8]=(bytes[8]&63)|128;
-    const value=[...bytes].map(byte=>byte.toString(16).padStart(2,'0')).join('');
-    return `${value.slice(0,8)}-${value.slice(8,12)}-${value.slice(12,16)}-${value.slice(16,20)}-${value.slice(20)}`;
-  }
-
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,character=>{
-    const value=Math.floor(Math.random()*16);
-    return (character==='x'?value:(value&3)|8).toString(16);
-  });
-}
-
 function userId(){
   let value=localStorage.getItem(userKey);
 
   if(!value){
-    value=randomUuid();
+    value=crypto.randomUUID();
     localStorage.setItem(userKey,value);
   }
 
@@ -117,12 +83,9 @@ async function loadAccount(){
   try{
     const response=await fetch('/api/account/me');
     const data=await response.json();
-    const user=response.ok&&data.authenticated?data.user:null;
-    updateAccount(user);
-    return user;
+    updateAccount(response.ok&&data.authenticated?data.user:null);
   }catch{
     updateAccount(null);
-    return null;
   }
 }
 
@@ -137,42 +100,22 @@ async function bootstrapAccount(){
   url.searchParams.delete('sso_ticket');
   window.history.replaceState(null,'',url.pathname+url.search+url.hash);
 
-  let ssoError=Error('GEO 免登录失败。');
-  for(let attempt=0;attempt<2;attempt++){
-    try{
-      const response=await fetch('/api/account/sso',{
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({ticket})
-      });
-      const body=await response.text();
-      let data;
-      try{
-        data=JSON.parse(body);
-      }catch{
-        throw Error('暂时无法连接 GEO 免登录服务。');
-      }
-      if(!response.ok)throw Error(data.error||'GEO 免登录失败。');
-      updateAccount(data.user);
-      currentProjectId='';
-      projectHasPage=false;
-      save();
-      autoSaveCurrentProject();
-      return;
-    }catch(error){
-      ssoError=error;
-      // The proxy may lose the first response after the one-time ticket has
-      // already established a session. Prefer that session over replaying it.
-      if(await loadAccount())return;
-      if(attempt===0)await new Promise(resolve=>setTimeout(resolve,500));
-    }
-  }
-
-  updateAccount(null);
-  $('#account-error').textContent=ssoError.message;
-  if(apiPrefix){
-    accountButton.textContent='请从 GEO 重新进入';
-  }else{
+  try{
+    const response=await fetch('/api/account/sso',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ticket})
+    });
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'GEO 免登录失败。');
+    updateAccount(data.user);
+    currentProjectId='';
+    projectHasPage=false;
+    save();
+    autoSaveCurrentProject();
+  }catch(ssoError){
+    updateAccount(null);
+    $('#account-error').textContent=ssoError.message;
     $('#account-dialog').showModal();
   }
 }
@@ -231,7 +174,7 @@ $('#account-logout').onclick=async()=>{
   }
 };
 
-const accountReady=bootstrapAccount();
+bootstrapAccount();
 
 function go(id){
   ['start','selection','result','history'].forEach(x=>{
@@ -4028,7 +3971,6 @@ async function autoSaveCurrentProject(){
   }
 
   autoSavePromise=(async()=>{
-    await accountReady;
     const response=await fetch('/api/projects',{
       method:'POST',
       headers:userHeaders({
@@ -4098,7 +4040,6 @@ async function openHistory(){
   list.innerHTML='';
 
   try{
-    await accountReady;
     const response=await fetch('/api/projects',{
       headers:userHeaders()
     });
@@ -4123,7 +4064,6 @@ async function openSavedProject(id){
   status.textContent='正在打开页面…';
 
   try{
-    await accountReady;
     const response=await fetch('/api/projects/'+encodeURIComponent(id),{
       headers:userHeaders()
     });
@@ -4182,7 +4122,6 @@ $('#history-list').onclick=async event=>{
   }
   if(!confirm('确定删除这个历史页面吗？'))return;
 
-  await accountReady;
   const response=await fetch(
     '/api/projects/'+encodeURIComponent(remove.dataset.deleteProject),
     {method:'DELETE',headers:userHeaders()}
