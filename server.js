@@ -2785,7 +2785,9 @@ function resumeProject(project){
  delete restoredPlan.pages;
 
  const restoredPages=new Map();
- for(let i=0;i<7;i++)restoredPages.set(i,project.page);
+ if(project.page){
+  for(let i=0;i<7;i++)restoredPages.set(i,project.page);
+ }
 
  prune();
  sessions.set(sessionId,{
@@ -2793,9 +2795,12 @@ function resumeProject(project){
   plan:restoredPlan,
   images:[],
   pages:restoredPages,
-  canonicalPage:Promise.resolve(project.page),
   created:Date.now()
  });
+
+ if(project.page){
+  sessions.get(sessionId).canonicalPage=Promise.resolve(project.page);
+ }
 
  return {
   ...project,
@@ -3045,18 +3050,25 @@ function createServer(){
       try{
        const payload=JSON.parse(raw||'{}');
        const session=sessions.get(String(payload.sessionId||''));
-       const variantIndex=Number(payload.variantIndex);
+       const hasVariant=payload.variantIndex!==undefined&&payload.variantIndex!==null;
+       const variantIndex=hasVariant?Number(payload.variantIndex):0;
 
-       if(!session||!Number.isInteger(variantIndex)||variantIndex<0||variantIndex>6){
+       if(!session){
         return send(res,410,{error:'当前生成方案已经过期，请重新生成后再保存。'});
        }
 
-       const generated=await Promise.resolve(session.pages.get(variantIndex));
-       if(!generated){
+       if(!Number.isInteger(variantIndex)||variantIndex<0||variantIndex>6){
+        return send(res,400,{error:'生成方案参数无效。'});
+       }
+
+       const generated=hasVariant
+        ? await Promise.resolve(session.pages.get(variantIndex))
+        : null;
+       if(hasVariant&&!generated){
         return send(res,409,{error:'请先打开并生成这个页面，再保存。'});
        }
 
-       const page=persistedPage(generated);
+       const page=generated?persistedPage(generated):null;
        const projectId=/^[a-f0-9-]{36}$/i.test(String(payload.projectId||''))
         ? payload.projectId
         : crypto.randomUUID();
@@ -3065,13 +3077,13 @@ function createServer(){
         id:projectId,
         userId,
         username:String(req.headers['x-liquid-username']||'').trim().slice(0,120),
-        title:page.title||session.plan.title||'未命名页面',
+        title:page?.title||session.plan.title||'未命名 Query',
         query:session.query,
         variantIndex,
-        layout:variant?.layout||'minimal',
+        layout:hasVariant?(variant?.layout||'minimal'):'query',
         plan:session.plan,
         page,
-        selectedImages:selectedImages(page)
+        selectedImages:page?selectedImages(page):[]
        });
 
        return send(res,200,project);

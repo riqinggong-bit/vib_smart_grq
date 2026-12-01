@@ -86,6 +86,7 @@ function rowSummary(row){
   query:row.query,
   variantIndex:row.variant_index,
   layout:row.layout,
+  hasPage:row.page_json!==null,
   createdAt:row.created_at,
   updatedAt:row.updated_at
  };
@@ -94,7 +95,7 @@ function rowSummary(row){
 async function listProjects(userId){
  await initDatabase();
  const result=await getPool().query(
-  `SELECT id,title,query,variant_index,layout,created_at,updated_at
+  `SELECT id,title,query,variant_index,layout,page_json,created_at,updated_at
    FROM liquid_projects
    WHERE external_user_id=$1
    ORDER BY updated_at DESC

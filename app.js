@@ -25,6 +25,7 @@ const clip=(v,n)=>{
 const imageFiles=[];
 let plan,page,query='',active=-1,busy=false,checks=new Set();
 let currentProjectId='',historyLoaded=false,historyEnabled=false;
+let projectHasPage=false;
 
 const pages=new Map();
 const checksets=new Map();
@@ -83,6 +84,7 @@ function save(){
       ),
       active,
       currentProjectId,
+      projectHasPage,
       showResult:
         !$('#result')
           .classList
@@ -3477,6 +3479,7 @@ function reset(){
   active=-1;
   currentProjectId='';
   historyLoaded=false;
+  projectHasPage=false;
   window.history.replaceState(null,'',location.pathname+location.search);
 
   pages.clear();
@@ -3806,6 +3809,7 @@ $('#query-form').onsubmit=
       go('selection');
 
       save();
+      autoSaveCurrentProject();
 
     }catch(e){
       $('#error')
@@ -3832,13 +3836,14 @@ $('#query-form').onsubmit=
 let autoSavePromise=null;
 
 async function autoSaveCurrentProject(){
+  const hasGeneratedPage=
+    Number.isInteger(active)&&pages.has(active);
+
   if(
     !historyEnabled||
-    historyLoaded||
-    currentProjectId||
     autoSavePromise||
     !plan?.sessionId||
-    !Number.isInteger(active)
+    (currentProjectId&&(!hasGeneratedPage||projectHasPage))
   ){
     return;
   }
@@ -3851,7 +3856,7 @@ async function autoSaveCurrentProject(){
       }),
       body:JSON.stringify({
         sessionId:plan.sessionId,
-        variantIndex:active,
+        variantIndex:hasGeneratedPage?active:undefined,
         projectId:currentProjectId||undefined
       })
     });
@@ -3862,6 +3867,7 @@ async function autoSaveCurrentProject(){
     }
 
     currentProjectId=data.id;
+    projectHasPage=hasGeneratedPage;
     save();
   })();
 
@@ -3871,17 +3877,24 @@ async function autoSaveCurrentProject(){
     console.error('[history:auto-save]',error);
   }finally{
     autoSavePromise=null;
+    if(
+      currentProjectId&&
+      !projectHasPage&&
+      Number.isInteger(active)&&
+      pages.has(active)
+    ){
+      autoSaveCurrentProject();
+    }
   }
 }
 
 function historyCard(project){
   const date=new Date(project.updatedAt||project.createdAt);
-  const layout=layouts[project.layout]?.[0]||project.layout||'生成页面';
 
   return `
     <article class="history-card" data-project="${esc(project.id)}" tabindex="0" role="link" aria-label="重新打开 ${esc(project.query)}">
       <div class="history-card-preview">
-        <span>${esc(layout)}</span>
+        <span>QUERY</span>
         <b>${esc(clip(project.title,36))}</b>
       </div>
       <div class="history-card-copy">
@@ -3943,14 +3956,24 @@ async function openSavedProject(id){
     active=data.variantIndex;
     page=data.page;
     currentProjectId=data.id;
+    projectHasPage=Boolean(data.page);
     historyLoaded=true;
     pages.clear();
-    pages.set(active,page);
     checks=new Set();
     $('#query').value=query;
     window.history.replaceState(null,'','#project='+encodeURIComponent(id));
-    save();
-    show();
+    if(page){
+      pages.set(active,page);
+      save();
+      show();
+    }else{
+      active=-1;
+      $('#selection-title').textContent=plan.title;
+      $('#selection-query').textContent=query;
+      renderPlans();
+      save();
+      go('selection');
+    }
   }catch(error){
     status.textContent=error.message;
   }
@@ -4025,6 +4048,11 @@ async function restore(){
 
   currentProjectId=
     s.currentProjectId||'';
+
+  projectHasPage=
+    s.projectHasPage??Boolean(
+      currentProjectId&&Object.keys(s.pages||{}).length
+    );
 
   historyLoaded=false;
 
@@ -4139,7 +4167,7 @@ const healthRequest=fetch('/api/health')
     $('#history-open').hidden=!historyEnabled;
     const saveButton=$('#save-page');
     if(saveButton)saveButton.hidden=!historyEnabled;
-    if(historyEnabled&&page&&!currentProjectId){
+    if(historyEnabled&&plan&&!currentProjectId){
       autoSaveCurrentProject();
     }
 
