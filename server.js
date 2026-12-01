@@ -8,6 +8,9 @@ const geminiGrounding=process.env.GEMINI_ENABLE_GROUNDING==='true'||(!process.en
 const isCloseAI=isGemini&&/openai-proxy\.org/.test(geminiBase);
 const closeAIBase=(process.env.CLOSEAI_BASE_URL||'https://api.openai-proxy.org/v1').replace(/\/+$/,'');
 const requestLimit=Math.max(1,Number(process.env.REQUESTS_PER_HOUR)||30),rateWindow=60*60*1000,requestLog=new Map();
+const geoAccountBase=(process.env.GEO_ACCOUNT_BASE_URL||'http://114.55.56.247:5200').replace(/\/+$/,'');
+const accountSessions=new Map(),accountSessionTtl=24*60*60*1000;
+const accountCookie='liquid_geo_session';
 
 // Product-image search is intentionally separated from the main page-generation model.
 // It uses the official Gemini Interactions API because Google Image Search grounding
@@ -17,8 +20,56 @@ const groundedImageCache=new Map();
 const groundedImageTtl=6*60*60*1000;
 
 function projectUser(req){
+ const account=accountSession(req);
+ if(account)return `geo:${account.userId}`;
  const value=String(req.headers['x-liquid-user']||'').trim();
  return /^[a-zA-Z0-9._:-]{12,128}$/.test(value)?value:'';
+}
+
+function cookies(req){
+ return Object.fromEntries(
+  String(req.headers.cookie||'').split(';').map(part=>{
+   const index=part.indexOf('=');
+   if(index<0)return ['', ''];
+   return [part.slice(0,index).trim(),decodeURIComponent(part.slice(index+1).trim())];
+  }).filter(([key])=>key)
+ );
+}
+
+function accountSession(req){
+ const id=cookies(req)[accountCookie];
+ const session=id?accountSessions.get(id):null;
+ if(!session)return null;
+ if(Date.now()-session.created>accountSessionTtl){
+  accountSessions.delete(id);
+  return null;
+ }
+ return session;
+}
+
+function userIdentity(user){
+ const value=user?.id??user?.user_id??user?.userId??user?.uuid??user?.username??user?.phone;
+ return String(value||'').trim().slice(0,180);
+}
+
+function publicUser(user={}){
+ return {
+  id:userIdentity(user),
+  username:String(user.username||user.phone||'').trim().slice(0,120),
+  displayName:String(user.display_name||user.displayName||user.nickname||user.name||'').trim().slice(0,120),
+  email:String(user.email||'').trim().slice(0,180)
+ };
+}
+
+function projectUsername(req){
+ const account=accountSession(req);
+ if(account)return account.user.displayName||account.user.username;
+ return String(req.headers['x-liquid-username']||'').trim().slice(0,120);
+}
+
+function sessionCookie(req,id,maxAge){
+ const secure=req.socket.encrypted||String(req.headers['x-forwarded-proto']||'').split(',')[0].trim()==='https';
+ return `${accountCookie}=${encodeURIComponent(id||'')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure?'; Secure':''}`;
 }
 
 function persistedPage(value){
@@ -2992,6 +3043,71 @@ function createServer(){
    const route=
     req.url.split('?')[0];
 
+   if(route==='/api/account/login'&&req.method==='POST'){
+    return body(req,res,async raw=>{
+     try{
+      const payload=JSON.parse(raw||'{}');
+      const username=String(payload.username||'').trim();
+      const password=String(payload.password||'');
+      if(!username||!password){
+       return send(res,400,{error:'请输入 GEO 账号和密码。'});
+      }
+
+      const response=await fetch(`${geoAccountBase}/api/auth/login`,{
+       method:'POST',
+       headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({username,password}),
+       signal:AbortSignal.timeout(15000)
+      });
+      const data=await response.json();
+      const token=data?.data?.token?.access_token;
+      const rawUser=data?.data?.user;
+      const user=publicUser(rawUser);
+      if(!response.ok||data?.code!==0||!token||!user.id){
+       return send(res,401,{error:data?.message||'登录失败，请检查 GEO 账号和密码。'});
+      }
+
+      const sessionId=crypto.randomUUID();
+      accountSessions.set(sessionId,{
+       token:String(token),userId:user.id,user,created:Date.now()
+      });
+      res.setHeader('Set-Cookie',sessionCookie(req,sessionId,86400));
+      return send(res,200,{authenticated:true,user});
+     }catch(error){
+      console.error('[account:login]',error);
+      return send(res,502,{error:'暂时无法连接 GEO 账号服务。'});
+     }
+    });
+   }
+
+   if(route==='/api/account/me'&&req.method==='GET'){
+    const session=accountSession(req);
+    if(!session)return send(res,401,{authenticated:false});
+    fetch(`${geoAccountBase}/api/geo/meta`,{
+     headers:{Authorization:`Bearer ${session.token}`,'Content-Type':'application/json'},
+     signal:AbortSignal.timeout(10000)
+    }).then(async response=>{
+     const data=await response.json();
+     if(!response.ok||data?.code!==0){
+      for(const[id,value]of accountSessions)if(value===session)accountSessions.delete(id);
+      res.setHeader('Set-Cookie',sessionCookie(req,'',0));
+      return send(res,401,{authenticated:false});
+     }
+     return send(res,200,{authenticated:true,user:session.user,metaVerified:true});
+    }).catch(error=>{
+     console.error('[account:me]',error);
+     send(res,502,{error:'暂时无法验证 GEO 登录状态。'});
+    });
+    return;
+   }
+
+   if(route==='/api/account/logout'&&req.method==='POST'){
+    const id=cookies(req)[accountCookie];
+    if(id)accountSessions.delete(id);
+    res.setHeader('Set-Cookie',sessionCookie(req,'',0));
+    return send(res,200,{authenticated:false});
+   }
+
    if(route==='/api/projects'||route.startsWith('/api/projects/')){
     const userId=projectUser(req);
 
@@ -3076,7 +3192,7 @@ function createServer(){
        const project=await database.saveProject({
         id:projectId,
         userId,
-        username:String(req.headers['x-liquid-username']||'').trim().slice(0,120),
+        username:projectUsername(req),
         title:page?.title||session.plan.title||'未命名 Query',
         query:session.query,
         variantIndex,

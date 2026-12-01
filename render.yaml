@@ -21,3 +21,5 @@ services:
         value: 30
       - key: DATABASE_URL
         sync: false
+      - key: GEO_ACCOUNT_BASE_URL
+        value: http://114.55.56.247:5200
