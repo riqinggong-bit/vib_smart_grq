@@ -195,7 +195,7 @@ $('#account-logout').onclick=async()=>{
   }
 };
 
-bootstrapAccount();
+const accountReady=bootstrapAccount();
 
 function go(id){
   ['start','selection','result','history'].forEach(x=>{
@@ -3992,6 +3992,7 @@ async function autoSaveCurrentProject(){
   }
 
   autoSavePromise=(async()=>{
+    await accountReady;
     const response=await fetch('/api/projects',{
       method:'POST',
       headers:userHeaders({
@@ -4061,6 +4062,7 @@ async function openHistory(){
   list.innerHTML='';
 
   try{
+    await accountReady;
     const response=await fetch('/api/projects',{
       headers:userHeaders()
     });
@@ -4085,6 +4087,7 @@ async function openSavedProject(id){
   status.textContent='正在打开页面…';
 
   try{
+    await accountReady;
     const response=await fetch('/api/projects/'+encodeURIComponent(id),{
       headers:userHeaders()
     });
@@ -4143,6 +4146,7 @@ $('#history-list').onclick=async event=>{
   }
   if(!confirm('确定删除这个历史页面吗？'))return;
 
+  await accountReady;
   const response=await fetch(
     '/api/projects/'+encodeURIComponent(remove.dataset.deleteProject),
     {method:'DELETE',headers:userHeaders()}
