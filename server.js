@@ -55,10 +55,21 @@ function userIdentity(user){
 function publicUser(user={}){
  return {
   id:userIdentity(user),
+  uid:String(user.uid||'').trim().slice(0,120),
   username:String(user.username||user.phone||'').trim().slice(0,120),
   displayName:String(user.display_name||user.displayName||user.nickname||user.name||'').trim().slice(0,120),
-  email:String(user.email||'').trim().slice(0,180)
+  email:String(user.email||'').trim().slice(0,180),
+  role:Number(user.role)||0,
+  status:user.status==null?1:Number(user.status)
  };
+}
+
+function createAccountSession(req,res,{token='',user,source='password'}){
+ const sessionId=crypto.randomUUID();
+ accountSessions.set(sessionId,{
+  token:String(token),userId:user.id,user,source,created:Date.now()
+ });
+ res.setHeader('Set-Cookie',sessionCookie(req,sessionId,86400));
 }
 
 function projectUsername(req){
@@ -3043,6 +3054,43 @@ function createServer(){
    const route=
     req.url.split('?')[0];
 
+   if(route==='/api/account/sso'&&req.method==='POST'){
+    return body(req,res,async raw=>{
+     try{
+      const payload=JSON.parse(raw||'{}');
+      const ticket=String(payload.ticket||'').trim();
+      if(!ticket||ticket.length>2000){
+       return send(res,400,{error:'SSO Ticket 无效。'});
+      }
+
+      const response=await fetch(`${geoAccountBase}/api/auth/sso/verify`,{
+       method:'POST',
+       headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({ticket}),
+       signal:AbortSignal.timeout(15000)
+      });
+      const data=await response.json();
+      const user=publicUser(data?.data?.user);
+      const target=String(data?.data?.ticket_scope?.target||'');
+      if(
+       !response.ok||data?.code!==0||!user.id||user.status!==1||
+       (target&&target!=='liquid-web')
+      ){
+       const message=data?.detail_code==='SSO_USER_DISABLED'
+        ? 'GEO 账号已被禁用。'
+        : data?.message||'Ticket 无效、已过期或已被使用。';
+       return send(res,401,{error:message,detailCode:data?.detail_code||'SSO_TICKET_INVALID'});
+      }
+
+      createAccountSession(req,res,{user,source:'sso'});
+      return send(res,200,{authenticated:true,user});
+     }catch(error){
+      console.error('[account:sso]',error);
+      return send(res,502,{error:'暂时无法连接 GEO SSO 服务。'});
+     }
+    });
+   }
+
    if(route==='/api/account/login'&&req.method==='POST'){
     return body(req,res,async raw=>{
      try{
@@ -3067,11 +3115,7 @@ function createServer(){
        return send(res,401,{error:data?.message||'登录失败，请检查 GEO 账号和密码。'});
       }
 
-      const sessionId=crypto.randomUUID();
-      accountSessions.set(sessionId,{
-       token:String(token),userId:user.id,user,created:Date.now()
-      });
-      res.setHeader('Set-Cookie',sessionCookie(req,sessionId,86400));
+      createAccountSession(req,res,{token,user,source:'password'});
       return send(res,200,{authenticated:true,user});
      }catch(error){
       console.error('[account:login]',error);
@@ -3083,6 +3127,9 @@ function createServer(){
    if(route==='/api/account/me'&&req.method==='GET'){
     const session=accountSession(req);
     if(!session)return send(res,401,{authenticated:false});
+    if(session.source==='sso'){
+     return send(res,200,{authenticated:true,user:session.user,metaVerified:true});
+    }
     fetch(`${geoAccountBase}/api/geo/meta`,{
      headers:{Authorization:`Bearer ${session.token}`,'Content-Type':'application/json'},
      signal:AbortSignal.timeout(10000)

@@ -89,6 +89,37 @@ async function loadAccount(){
   }
 }
 
+async function bootstrapAccount(){
+  const url=new URL(location.href);
+  const ticket=url.searchParams.get('sso_ticket');
+  if(!ticket){
+    await loadAccount();
+    return;
+  }
+
+  url.searchParams.delete('sso_ticket');
+  window.history.replaceState(null,'',url.pathname+url.search+url.hash);
+
+  try{
+    const response=await fetch('/api/account/sso',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ticket})
+    });
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'GEO 免登录失败。');
+    updateAccount(data.user);
+    currentProjectId='';
+    projectHasPage=false;
+    save();
+    autoSaveCurrentProject();
+  }catch(ssoError){
+    updateAccount(null);
+    $('#account-error').textContent=ssoError.message;
+    $('#account-dialog').showModal();
+  }
+}
+
 accountButton.onclick=()=>$('#account-dialog').showModal();
 $('#account-close').onclick=()=>$('#account-dialog').close();
 $('#account-dialog').onclick=event=>{
@@ -143,7 +174,7 @@ $('#account-logout').onclick=async()=>{
   }
 };
 
-loadAccount();
+bootstrapAccount();
 
 function go(id){
   ['start','selection','result','history'].forEach(x=>{
