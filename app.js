@@ -117,9 +117,12 @@ async function loadAccount(){
   try{
     const response=await fetch('/api/account/me');
     const data=await response.json();
-    updateAccount(response.ok&&data.authenticated?data.user:null);
+    const user=response.ok&&data.authenticated?data.user:null;
+    updateAccount(user);
+    return user;
   }catch{
     updateAccount(null);
+    return null;
   }
 }
 
@@ -134,22 +137,42 @@ async function bootstrapAccount(){
   url.searchParams.delete('sso_ticket');
   window.history.replaceState(null,'',url.pathname+url.search+url.hash);
 
-  try{
-    const response=await fetch('/api/account/sso',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({ticket})
-    });
-    const data=await response.json();
-    if(!response.ok)throw Error(data.error||'GEO 免登录失败。');
-    updateAccount(data.user);
-    currentProjectId='';
-    projectHasPage=false;
-    save();
-    autoSaveCurrentProject();
-  }catch(ssoError){
-    updateAccount(null);
-    $('#account-error').textContent=ssoError.message;
+  let ssoError=Error('GEO 免登录失败。');
+  for(let attempt=0;attempt<2;attempt++){
+    try{
+      const response=await fetch('/api/account/sso',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ticket})
+      });
+      const body=await response.text();
+      let data;
+      try{
+        data=JSON.parse(body);
+      }catch{
+        throw Error('暂时无法连接 GEO 免登录服务。');
+      }
+      if(!response.ok)throw Error(data.error||'GEO 免登录失败。');
+      updateAccount(data.user);
+      currentProjectId='';
+      projectHasPage=false;
+      save();
+      autoSaveCurrentProject();
+      return;
+    }catch(error){
+      ssoError=error;
+      // The proxy may lose the first response after the one-time ticket has
+      // already established a session. Prefer that session over replaying it.
+      if(await loadAccount())return;
+      if(attempt===0)await new Promise(resolve=>setTimeout(resolve,500));
+    }
+  }
+
+  updateAccount(null);
+  $('#account-error').textContent=ssoError.message;
+  if(apiPrefix){
+    accountButton.textContent='请从 GEO 重新进入';
+  }else{
     $('#account-dialog').showModal();
   }
 }
