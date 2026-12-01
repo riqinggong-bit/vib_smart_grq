@@ -17,6 +17,19 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({
   "'":'&#39;'
 }[c]));
 
+// GEO embeds this app below /liquid-proxy. Keep API requests inside that
+// proxy instead of accidentally sending root /api requests to the GEO app.
+const nativeFetch=globalThis.fetch.bind(globalThis);
+const apiPrefix=location.pathname.startsWith('/liquid-proxy')
+  ? '/liquid-proxy'
+  : '';
+globalThis.fetch=(input,options)=>{
+  const target=typeof input==='string'&&input.startsWith('/api/')
+    ? apiPrefix+input
+    : input;
+  return nativeFetch(target,options);
+};
+
 const clip=(v,n)=>{
   const s=String(v||'').replace(/\s+/g,' ').trim();
   return s.length>n?s.slice(0,n-1)+'…':s;
