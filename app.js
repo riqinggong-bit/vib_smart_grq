@@ -34,11 +34,32 @@ const controls=new Map();
 const storeKey='liquid-web-v7';
 const userKey='liquid-web-user';
 
+function randomUuid(){
+  const browserCrypto=globalThis.crypto;
+
+  if(typeof browserCrypto?.randomUUID==='function'){
+    return browserCrypto.randomUUID();
+  }
+
+  if(typeof browserCrypto?.getRandomValues==='function'){
+    const bytes=browserCrypto.getRandomValues(new Uint8Array(16));
+    bytes[6]=(bytes[6]&15)|64;
+    bytes[8]=(bytes[8]&63)|128;
+    const value=[...bytes].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+    return `${value.slice(0,8)}-${value.slice(8,12)}-${value.slice(12,16)}-${value.slice(16,20)}-${value.slice(20)}`;
+  }
+
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,character=>{
+    const value=Math.floor(Math.random()*16);
+    return (character==='x'?value:(value&3)|8).toString(16);
+  });
+}
+
 function userId(){
   let value=localStorage.getItem(userKey);
 
   if(!value){
-    value=crypto.randomUUID();
+    value=randomUuid();
     localStorage.setItem(userKey,value);
   }
 
