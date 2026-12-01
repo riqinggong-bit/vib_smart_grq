@@ -1127,7 +1127,7 @@ function renderToolbar(label){
           class="toolbar-save"
           ${historyEnabled?'':'hidden'}
         >
-          ${historyLoaded?'已保存':'保存页面'}
+          历史记录
         </button>
 
         <button
@@ -3173,7 +3173,7 @@ function bindResultEvents(){
 
   const saveButton=$('#save-page');
   if(saveButton){
-    saveButton.onclick=saveCurrentProject;
+    saveButton.onclick=openHistory;
   }
 
   $('#result').oninput=e=>{
@@ -3462,6 +3462,7 @@ async function openVariant(i){
     );
 
     show();
+    autoSaveCurrentProject();
   }
 }
 
@@ -3476,6 +3477,7 @@ function reset(){
   active=-1;
   currentProjectId='';
   historyLoaded=false;
+  window.history.replaceState(null,'',location.pathname+location.search);
 
   pages.clear();
   checksets.clear();
@@ -3827,22 +3829,21 @@ $('#query-form').onsubmit=
    Persistent history
 ========================================================= */
 
-async function saveCurrentProject(){
-  const button=$('#save-page');
+let autoSavePromise=null;
 
-  if(historyLoaded){
-    openHistory();
+async function autoSaveCurrentProject(){
+  if(
+    !historyEnabled||
+    historyLoaded||
+    currentProjectId||
+    autoSavePromise||
+    !plan?.sessionId||
+    !Number.isInteger(active)
+  ){
     return;
   }
 
-  if(!plan?.sessionId||!Number.isInteger(active)){
-    return;
-  }
-
-  button.disabled=true;
-  button.textContent='正在保存…';
-
-  try{
+  autoSavePromise=(async()=>{
     const response=await fetch('/api/projects',{
       method:'POST',
       headers:userHeaders({
@@ -3857,17 +3858,19 @@ async function saveCurrentProject(){
     const data=await response.json();
 
     if(!response.ok){
-      throw Error(data.error||'保存失败。');
+      throw Error(data.error||'无法写入历史记录。');
     }
 
     currentProjectId=data.id;
-    button.textContent='✓ 已保存';
     save();
+  })();
+
+  try{
+    await autoSavePromise;
   }catch(error){
-    button.textContent='保存页面';
-    alert(error.message);
+    console.error('[history:auto-save]',error);
   }finally{
-    button.disabled=false;
+    autoSavePromise=null;
   }
 }
 
@@ -3876,17 +3879,17 @@ function historyCard(project){
   const layout=layouts[project.layout]?.[0]||project.layout||'生成页面';
 
   return `
-    <article class="history-card" data-project="${esc(project.id)}">
+    <article class="history-card" data-project="${esc(project.id)}" tabindex="0" role="link" aria-label="重新打开 ${esc(project.query)}">
       <div class="history-card-preview">
         <span>${esc(layout)}</span>
         <b>${esc(clip(project.title,36))}</b>
       </div>
       <div class="history-card-copy">
         <time>${esc(Number.isNaN(date.getTime())?'':date.toLocaleString('zh-CN'))}</time>
-        <h2>${esc(project.title)}</h2>
-        <p>${esc(clip(project.query,110))}</p>
+        <h2>${esc(clip(project.query,72))}</h2>
+        <p>${esc(clip(project.title,110))}</p>
         <div>
-          <button data-open-project="${esc(project.id)}">查看页面</button>
+          <button data-open-project="${esc(project.id)}">重新打开</button>
           <button class="danger" data-delete-project="${esc(project.id)}">删除</button>
         </div>
       </div>
@@ -3912,8 +3915,8 @@ async function openHistory(){
     }
 
     status.textContent=data.projects.length
-      ? `共 ${data.projects.length} 个已保存页面`
-      : '还没有保存过页面。';
+      ? `共 ${data.projects.length} 条搜索记录`
+      : '还没有搜索记录。成功生成结果后会自动出现在这里。';
     list.innerHTML=data.projects.map(historyCard).join('');
   }catch(error){
     status.textContent=error.message;
@@ -3921,6 +3924,7 @@ async function openHistory(){
 }
 
 async function openSavedProject(id){
+  go('history');
   const status=$('#history-status');
   status.textContent='正在打开页面…';
 
@@ -3944,6 +3948,8 @@ async function openSavedProject(id){
     pages.set(active,page);
     checks=new Set();
     $('#query').value=query;
+    window.history.replaceState(null,'','#project='+encodeURIComponent(id));
+    save();
     show();
   }catch(error){
     status.textContent=error.message;
@@ -3951,7 +3957,10 @@ async function openSavedProject(id){
 }
 
 $('#history-open').onclick=openHistory;
-$('#history-back').onclick=()=>go('start');
+$('#history-back').onclick=()=>{
+  window.history.replaceState(null,'',location.pathname+location.search);
+  go('start');
+};
 $('#history-new').onclick=reset;
 $('#history-list').onclick=async event=>{
   const open=event.target.closest('[data-open-project]');
@@ -3961,7 +3970,12 @@ $('#history-list').onclick=async event=>{
   }
 
   const remove=event.target.closest('[data-delete-project]');
-  if(!remove||!confirm('确定删除这个历史页面吗？'))return;
+  if(!remove){
+    const card=event.target.closest('[data-project]');
+    if(card)await openSavedProject(card.dataset.project);
+    return;
+  }
+  if(!confirm('确定删除这个历史页面吗？'))return;
 
   const response=await fetch(
     '/api/projects/'+encodeURIComponent(remove.dataset.deleteProject),
@@ -3973,6 +3987,15 @@ $('#history-list').onclick=async event=>{
     const data=await response.json();
     $('#history-status').textContent=data.error||'删除失败。';
   }
+};
+
+$('#history-list').onkeydown=event=>{
+  if(event.key!=='Enter'&&event.key!==' ')return;
+  if(event.target.closest('button'))return;
+  const card=event.target.closest('[data-project]');
+  if(!card)return;
+  event.preventDefault();
+  openSavedProject(card.dataset.project);
 };
 
 /* =========================================================
@@ -4107,7 +4130,7 @@ async function restore(){
    Health
 ========================================================= */
 
-fetch('/api/health')
+const healthRequest=fetch('/api/health')
   .then(
     r=>r.json()
   )
@@ -4116,6 +4139,9 @@ fetch('/api/health')
     $('#history-open').hidden=!historyEnabled;
     const saveButton=$('#save-page');
     if(saveButton)saveButton.hidden=!historyEnabled;
+    if(historyEnabled&&page&&!currentProjectId){
+      autoSaveCurrentProject();
+    }
 
     $('#connection').textContent=
       s.ready
@@ -4127,4 +4153,11 @@ fetch('/api/health')
       '服务正在唤醒，首次打开可能需要约一分钟';
   });
 
-restore();
+healthRequest.finally(()=>{
+  const match=location.hash.match(/^#project=([a-f0-9-]{36})$/i);
+  if(match&&historyEnabled){
+    openSavedProject(match[1]);
+  }else{
+    restore();
+  }
+});

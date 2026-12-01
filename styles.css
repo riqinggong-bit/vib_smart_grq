@@ -633,6 +633,16 @@ button{
   border-radius:16px;
   background:#1b1a2a;
   box-shadow:0 22px 50px #0003;
+  cursor:pointer;
+  transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease;
+}
+
+.history-card:hover,
+.history-card:focus-visible{
+  transform:translateY(-4px);
+  border-color:#ff684b;
+  box-shadow:0 26px 60px #0006;
+  outline:none;
 }
 
 .history-card-preview{

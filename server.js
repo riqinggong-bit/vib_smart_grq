@@ -2777,6 +2777,32 @@ const generatePage=
 const sessions=new Map();
 const ttl=2*60*60*1000;
 
+function resumeProject(project){
+ const sessionId=crypto.randomUUID();
+ const restoredPlan={...project.plan};
+
+ delete restoredPlan.sessionId;
+ delete restoredPlan.pages;
+
+ const restoredPages=new Map();
+ for(let i=0;i<7;i++)restoredPages.set(i,project.page);
+
+ prune();
+ sessions.set(sessionId,{
+  query:project.query,
+  plan:restoredPlan,
+  images:[],
+  pages:restoredPages,
+  canonicalPage:Promise.resolve(project.page),
+  created:Date.now()
+ });
+
+ return {
+  ...project,
+  plan:{sessionId,...restoredPlan}
+ };
+}
+
 function prune(){
  for(const[id,s]of sessions){
   if(
@@ -2993,7 +3019,7 @@ function createServer(){
     if(req.method==='GET'&&id){
      database.getProject(userId,id)
       .then(project=>project
-       ? send(res,200,project)
+       ? send(res,200,resumeProject(project))
        : send(res,404,{error:'没有找到这个历史页面。'}))
       .catch(error=>{
        console.error('[projects:get]',error);
@@ -3597,6 +3623,7 @@ module.exports={
  parsePage,
  parsePlan,
  allowRequest,
+ resumeProject,
  marketplaceResults,
  productMatchScore
 };
