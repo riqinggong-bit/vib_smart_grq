@@ -1344,7 +1344,7 @@ function marketplaceResults(html,channel){
  return out;
 }
 
-async function inspectProductPage(sourceUrl,entity,minScore=55,deadline=Date.now()+40000){
+async function inspectProductPage(sourceUrl,entity,minScore=55,deadline=Date.now()+40000,searchState){
  if(!/^https?:\/\//.test(sourceUrl||'')){
   return{matched:false,score:0,imageUrl:'',imageSource:'',sourceUrl,identity:''};
  }
@@ -1372,12 +1372,12 @@ async function inspectProductPage(sourceUrl,entity,minScore=55,deadline=Date.now
  }
  let checked=0;
  for(const candidate of pageImageCandidates(html,finalUrl,entity)){
-  if(Date.now()>deadline||checked>=3)break;
+  if(Date.now()>deadline||checked>=3||searchState?.done||searchState?.remaining===0)break;
   if(!plausibleProductImageUrl(candidate.url))continue;
   const image=await materializeGroundedImage({uri:candidate.url});
   if(!isUsableProductImage(image))continue;
   checked++;
-  const verification=await verifyProductVisual(entity,image,identity,deadline);
+  const verification=await verifyProductVisual(entity,image,identity,deadline,searchState);
   if(verification){
    return{
     matched:true,
@@ -1918,8 +1918,12 @@ function mediaEvidenceUrls(item,plan){
  return[...new Set(urls)].slice(0,6);
 }
 
-async function verifyProductVisual(entity,image,context,deadline){
+async function verifyProductVisual(entity,image,context,deadline,searchState){
  if(Date.now()>deadline||!isUsableProductImage(image)||image.buffer.length>1000000||!/^image\/(png|jpeg|webp|gif)$/.test(image.mimeType))return null;
+ if(searchState){
+  if(searchState.done||searchState.remaining<=0)return null;
+  searchState.remaining--;
+ }
  try{
   const schema={type:'object',required:['match','confidence','reason'],properties:{match:{type:'boolean'},confidence:{type:'number'},reason:{type:'string'}}};
   const result=await requestModel(`目标型号：${entity}；已匹配的来源网页标题或型号描述：${clean(context,600)}`,
@@ -1930,10 +1934,10 @@ async function verifyProductVisual(entity,image,context,deadline){
  }catch{return null;}
 }
 
-async function verifySearchImage(candidate,entity,deadline){
+async function verifySearchImage(candidate,entity,deadline,searchState){
  if(Date.now()>deadline||!candidate.sourceUrl||productMatchScore(candidate.title,entity).score<75)return null;
  const image=await materializeGroundedImage({uri:candidate.imageUrl});
- const verification=await verifyProductVisual(entity,image,candidate.title,deadline);
+ const verification=await verifyProductVisual(entity,image,candidate.title,deadline,searchState);
  if(!verification)return null;
  const id=cacheGroundedImage(image,{sourceUrl:candidate.sourceUrl,title:candidate.title});
  return {url:`/api/grounded-product-image/${id}`,source:candidate.source||'互联网图片搜索',sourceUrl:candidate.sourceUrl,
@@ -1952,9 +1956,10 @@ async function searchVerifiedProductPage(item,plan,deadline){
  const results=searches.flatMap(result=>result.status==='fulfilled'?result.value:[]);
  const sources=[...new Set([...evidence,...results.map(result=>result.sourceUrl||result.url)])]
   .sort((a,b)=>Number(/\/specs?\/?$/i.test(a))-Number(/\/specs?\/?$/i.test(b))).slice(0,5);
+ const searchState={remaining:4,done:false};
  const inspect=async sourceUrl=>{
   if(Date.now()>deadline)return null;
-  const match=await inspectProductPage(sourceUrl,entity,75,deadline);
+  const match=await inspectProductPage(sourceUrl,entity,75,deadline,searchState);
   if(!match.matched||!match.imageUrl)return null;
   // Structured product markup or a semantic image on a matching page is preferred.
   const semantic=['jsonld-product','img-semantic','itemprop-image'].includes(match.imageSource);
@@ -1967,8 +1972,10 @@ async function searchVerifiedProductPage(item,plan,deadline){
  };
  // Process likely product pages concurrently to bound latency.
  const candidates=results.filter(result=>result.imageUrl).slice(0,3);
- const jobs=[...sources.map(inspect),...candidates.map(candidate=>verifySearchImage(candidate,entity,deadline))];
- return Promise.any(jobs.map(job=>job.then(result=>result||Promise.reject(Error('No verified product image'))))).catch(()=>null);
+ const jobs=[...sources.map(inspect),...candidates.map(candidate=>verifySearchImage(candidate,entity,deadline,searchState))];
+ const result=await Promise.any(jobs.map(job=>job.then(result=>result||Promise.reject(Error('No verified product image'))))).catch(()=>null);
+ searchState.done=true;
+ return result;
 }
 
 async function resolveProductMediaItem(item,plan){

@@ -62,6 +62,10 @@ test('public product image index requires an exact model and a matching brand',(
  assert.equal(indexedProductSource('其他品牌 TW35'),null);
  assert.equal(indexedProductSource('ICECO J20L'),null);
  assert.ok(indexedProductSource('Alpicool TA55').sourceUrl.startsWith('https://'));
+ assert.equal(indexedProductSource('Aqara Hub M2').model,'M2');
+ assert.equal(indexedProductSource('Aqara Hub M200'),null);
+ assert.equal(indexedProductSource('小米智能多模网关 2').model,'Smart Home Hub 2');
+ assert.equal(indexedProductSource('Xiaomi Smart Home Hub 2').model,'Smart Home Hub 2');
 });
 
 test('product images reject tiny protocol logos and narrow banners',()=>{

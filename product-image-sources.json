@@ -92,5 +92,15 @@
     "source": "小米全球官网产品图",
     "sourceUrl": "https://www.mi.com/global/product/xiaomi-smart-home-hub-2/",
     "imageUrl": "https://i02.appmifile.com/503_operatorx_operatorx_opx/05/06/2023/5aab34aa74fb0aae4286d0f5f1107ade.png"
+  },
+  {
+    "brands": [
+      "Aqara",
+      "绿米"
+    ],
+    "model": "M2",
+    "source": "Aqara 英国品牌商店产品页",
+    "sourceUrl": "https://www.aqara-shop.co.uk/product/aqara-hub-m2/",
+    "imageUrl": "https://www.aqara-shop.co.uk/wp-content/uploads/2023/03/hub-m2-1-600x600.jpg"
   }
 ]
