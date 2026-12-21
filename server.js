@@ -66,10 +66,12 @@ function signAccountSession(session){
 
 function readSignedAccountSession(value){
  try{
-  const[payload,signature]=String(value||'').split('.');
+  const parts=String(value||'').split('.');
+  if(parts.length!==2)return null;
+  const[payload,signature]=parts;
   if(!payload||!signature)return null;
-  const expected=crypto.createHmac('sha256',accountSessionSecret()).update(payload).digest();
-  const actual=Buffer.from(signature,'base64url');
+  const expected=Buffer.from(crypto.createHmac('sha256',accountSessionSecret()).update(payload).digest('base64url'));
+  const actual=Buffer.from(signature);
   if(actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected))return null;
   const session=JSON.parse(Buffer.from(payload,'base64url').toString('utf8'));
   if(!session?.userId||!session?.user||session.source!=='sso'||Date.now()-Number(session.created)>accountSessionTtl)return null;
@@ -1881,7 +1883,7 @@ function productSeedsFromLinks(section){
  for(const link of section.links||[]){
   const entity=clean(link.label||link.query||'',80);
 
-  if(!entity||seen.has(entity))continue;
+  if(isGenericCandidateLabel(entity)||seen.has(entity))continue;
   seen.add(entity);
 
   out.push({
@@ -1909,7 +1911,8 @@ function isGenericCandidateLabel(value=''){
   return true;
  }
 
- return /^(对比维度|对比项|参数|项目|指标|维度|产品|商品|品牌|型号|车型|候选|名称|方案|选项|定位|核心优势|主要短板|适用人群|风险与待核实参数|价格|售价|预算|尺寸|重量|续航|容量|噪音|功率|匹配度|推荐度)$/i.test(text);
+ return /^(对比维度|对比项|参数|项目|指标|维度|产品|商品|品牌|型号|车型|候选|名称|方案|选项|定位|核心优势|主要短板|适用人群|风险与待核实参数|价格|售价|预算|尺寸|重量|续航|容量|噪音|功率|匹配度|推荐度)$/i.test(text)
+  || /^(?:预估|预计|实际|总|项目|主要|拟采购)?(?:预算|金额|费用|成本|占比|用途|用途说明|服务\/资源|采购服务|采购资源|支出|合计|总计|单价|数量|备注|责任人|负责人|任务|交付物|验收标准|时间节点|执行周期)(?:[（(][^）)]*[）)]|占比|说明)?$/.test(text);
 }
 
 function candidateLabelsFromSection(section){
@@ -1930,7 +1933,7 @@ function candidateLabelsFromSection(section){
  }
 
  const first=clean(header[0]||'',60);
- const columnOriented=/对比|维度|项目|指标|参数|选项/i.test(first);
+ const columnOriented=/^(对比维度|对比项|维度|项目|指标|参数|选项|比较维度|比较项)$/i.test(first);
 
  if(columnOriented){
   const labels=header
@@ -1943,7 +1946,7 @@ function candidateLabelsFromSection(section){
   }
  }
 
- if(/产品|商品|品牌|型号|车型|候选|名称|方案|选项/i.test(first)){
+ if(/^(?:候选)?(?:产品|商品|品牌|型号|车型)(?:名称|型号|品牌)?$|^(?:候选|名称|方案|选项)$/i.test(first)){
   const labels=rows
    .slice(1)
    .map(r=>Array.isArray(r)?clean(r[0]||'',80):'')
@@ -1998,24 +2001,25 @@ function linksForCandidates(page,candidates){
 }
 
 
-function looksLikeProductTask(page,query=''){
- const text=[
-  query,
-  page?.title,
-  page?.subtitle,
-  page?.summary,
-  ...(page?.sections||[]).flatMap(s=>[s.heading,s.intro])
- ].filter(Boolean).join(' ');
-
- return /商品|产品|品牌|型号|车型|车载|轿车|汽车|新能源|手机|电脑|耳机|相机|冰箱|空调|净化器|电视|家电|选购|购买|推荐|价格|预算|配置|续航|电池|容量|款/i.test(text);
+function looksLikeProductTask(plan,query=''){
+ const text=String(query);
+ const productSubject=/商品|产品|品牌|型号|车型|车载冰箱|轿车|汽车|手机|电脑|耳机|相机|冰箱|空调|净化器|电视|家电|笔记本|洗衣机|洗碗机|扫地机器人/i;
+ const shoppingIntent=/选购|购买|推荐|选型|比较|对比|挑选|入手|采购|哪款|哪种|选择|选一|哪家|哪一个/i;
+ if(productSubject.test(text)&&shoppingIntent.test(text))return true;
+ if(/选购|买哪|买什么|买一[台个件部辆]|入手哪|商品推荐/.test(text))return true;
+ return /商品决策|商品推荐|产品选型|产品推荐|商品选购|品牌型号对比|购物决策/.test(plan?.taskType||'');
 }
 
 function ensureProductImageSection(page,plan,query=''){
  if(
   !page||
-  !Array.isArray(page.sections)||
-  !looksLikeProductTask(page,query)
+  !Array.isArray(page.sections)
  ){
+  return page;
+ }
+
+ if(!looksLikeProductTask(plan,query)){
+  page.sections=page.sections.filter(section=>section.type!=='product_image');
   return page;
  }
 
@@ -3841,5 +3845,6 @@ module.exports={
  signAccountSession,
  readSignedAccountSession,
  marketplaceResults,
- productMatchScore
+ productMatchScore,
+ ensureProductImageSection
 };
