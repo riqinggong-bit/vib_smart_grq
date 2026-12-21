@@ -522,7 +522,7 @@ function factNote(ids=[]){
 ========================================================= */
 
 function productLabelKey(value){
-  return normalizeProductText(String(value||'').replace(/[（(](?:主推|备选|首选|推荐|推荐款|次选)[）)]\s*$/,'').trim());
+  return normalizeProductText(String(value||'').replace(/[（(](?:主推|备选|首选|推荐|推荐款|次选)[）)]\s*$/,'').trim()).replace(/^小米米家/,'米家').replace(/^绿米aqara/,'aqara');
 }
 
 function productMediaForText(value){
@@ -957,7 +957,7 @@ function mediaCard(
     const hasImage=typeof m.url==='string'&&m.url.trim();
 
     return `
-      <article class="product-media-card ${lead?'product-media-lead':''}">
+      <article class="product-media-card ${lead?'product-media-lead':''}" data-product-entity="${esc(m.entity||m.title)}">
         <div class="product-media-visual">
           <span class="product-media-badge">
             ${lead?'主推 · ':''}${hasImage?'产品参考图':'图片待核实'}
@@ -988,8 +988,9 @@ function mediaCard(
                     暂无可信产品图
                   </strong>
                   <small style="display:block;opacity:.62;margin-top:6px;">
-                    已保留产品信息与安全购买入口
+                    图片正在等待补充，品牌及型号需要对应
                   </small>
+                  <button class="product-retry" type="button" data-product-retry>重新搜索图片</button>
                 </div>
               `
           }
@@ -3304,6 +3305,89 @@ function updateCalc(){
     });
 }
 
+const imageRepairAttempts=new WeakMap();
+
+function missingProductMedia(target){
+  return (target?.sections||[]).filter(section=>section.type==='product_image').flatMap(section=>(section.media||[]).map((media,i)=>({section,media,lead:i===0}))).filter(entry=>!entry.media.url);
+}
+
+function replaceProductCard(entity,entry){
+  const card=[...document.querySelectorAll('[data-product-entity]')].find(node=>node.dataset.productEntity===entity);
+  if(!card)return;
+  card.outerHTML=mediaCard(entry.media,true,entry.section.links||[],entry.lead);
+  const updated=[...document.querySelectorAll('[data-product-entity]')].find(node=>node.dataset.productEntity===entity);
+  if(updated)bindProductCard(updated);
+  for(const cell of document.querySelectorAll('.table-scroll th,.table-scroll td')){
+    const text=cell.textContent.trim();
+    if(productLabelKey(text)!==productLabelKey(entity)||cell.querySelector('.comparison-thumb'))continue;
+    const thumbnail=document.createElement('img');
+    thumbnail.className='comparison-thumb';thumbnail.src=entry.media.url;thumbnail.alt=entity;thumbnail.loading='lazy';thumbnail.referrerPolicy='no-referrer';
+    thumbnail.addEventListener('error',()=>thumbnail.remove(),{once:true});cell.prepend(thumbnail);
+  }
+}
+
+async function repairProductImage(target,entity,force=false){
+  if(!target||!entity)return;
+  const sessionId=plan?.sessionId;
+  const entry=missingProductMedia(target).find(item=>(item.media.entity||item.media.title)===entity);
+  if(!entry)return;
+  let attempts=imageRepairAttempts.get(target);
+  if(!attempts){attempts=new Map();imageRepairAttempts.set(target,attempts);}
+  if(attempts.get(entity)==='pending'||(!force&&attempts.has(entity)))return;
+  attempts.set(entity,'pending');
+  const showState=(message,busy)=>{
+    if(plan?.sessionId!==sessionId)return;
+    for(const card of document.querySelectorAll('[data-product-entity]'))if(card.dataset.productEntity===entity){
+      const button=card.querySelector('[data-product-retry]');
+      if(button){button.textContent=message;button.disabled=busy;}
+    }
+  };
+  showState('正在联网查找…',true);
+  try{
+    const response=await fetch('/api/product-image',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({entity,sessionId}),signal:AbortSignal.timeout(65000)});
+    const result=await response.json();
+    if(!response.ok||!result.url){showState('未找到可信图 · 重试',false);return;}
+    const update=media=>Object.assign(media,{url:result.url,source:result.source,sourceUrl:result.sourceUrl,imageVerification:result.imageVerification});
+    update(entry.media);
+    if(plan?.sessionId===sessionId){
+      let displayed=entry;
+      // Keep the same answer's other cached layouts in sync, including restored history.
+      for(const cached of pages.values())for(const item of missingProductMedia(cached))if((item.media.entity||item.media.title)===entity){
+        update(item.media);
+        if(cached===page)displayed=item;
+      }
+      if(!$('#result').classList.contains('hidden'))replaceProductCard(entity,displayed);
+      save();
+    }
+  }catch{showState('图片搜索失败 · 重试',false);}
+  finally{attempts.set(entity,'done');}
+}
+
+function bindProductCard(card){
+  const entity=card.dataset.productEntity;
+  const button=card.querySelector('[data-product-retry]');
+  if(button)button.onclick=()=>repairProductImage(page,entity,true);
+  const img=card.querySelector('[data-product-image]');
+  if(!img)return;
+  img.addEventListener('error',()=>{
+    const target=page;
+    const section=target?.sections?.find(s=>s.type==='product_image'&&(s.media||[]).some(m=>(m.entity||m.title)===entity));
+    const media=section?.media?.find(m=>(m.entity||m.title)===entity);
+    if(!media)return;
+    media.url='';media.source='';media.sourceUrl='';
+    card.outerHTML=mediaCard(media,true,section.links||[],section.media[0]===media);
+    const replacement=[...document.querySelectorAll('[data-product-entity]')].find(node=>node.dataset.productEntity===entity);
+    if(replacement)bindProductCard(replacement);
+    repairProductImage(target,entity);
+  },{once:true});
+  if(img.complete&&!img.naturalWidth)img.dispatchEvent(new Event('error'));
+}
+
+function refreshMissingProductImages(){
+  const target=page;
+  for(const {media} of missingProductMedia(target))repairProductImage(target,media.entity||media.title);
+}
+
 function bindResultEvents(){
   document.querySelectorAll('.space-simulator').forEach(box=>{
     updateSpaceSimulator(box);
@@ -3316,29 +3400,7 @@ function bindResultEvents(){
     });
   });
   document.querySelectorAll('.comparison-thumb').forEach(img=>img.addEventListener('error',()=>img.remove(),{once:true}));
-  /*
-   * 即使远端图片在生成页面后临时失效，也不展示破图。
-   * 运行时降级成“暂无可信产品图”。
-   */
-  document
-    .querySelectorAll('[data-product-image="1"]')
-    .forEach(img=>{
-      img.addEventListener('error',()=>{
-        const box=img.closest('.product-media-visual');
-        if(!box)return;
-        const badge=box.querySelector('.product-media-badge');
-        if(badge)badge.textContent='图片待核实';
-        img.remove();
-        if(!box.querySelector('[data-product-placeholder="1"]')){
-          const holder=document.createElement('div');
-          holder.className='product-media-placeholder';
-          holder.dataset.productPlaceholder='1';
-          holder.style.cssText='text-align:center;padding:28px 18px;line-height:1.7;';
-          holder.innerHTML='<strong style="display:block;font-size:15px;">暂无可信产品图</strong><small style="display:block;opacity:.62;margin-top:6px;">图片源暂时不可访问</small>';
-          box.append(holder);
-        }
-      },{once:true});
-    });
+  document.querySelectorAll('[data-product-entity]').forEach(bindProductCard);
   const state=
     controls.get(active)||{};
 
@@ -3513,6 +3575,7 @@ function show(){
   updateCalc();
 
   save();
+  refreshMissingProductImages();
 }
 
 /* =========================================================
@@ -4291,16 +4354,14 @@ async function restore(){
 
     delete plan.pages;
 
-    Object.entries({
-      ...s.pages,
-      ...fresh.pages
-    }).forEach(
-      ([k,v])=>
-        pages.set(
-          Number(k),
-          v
-        )
-    );
+    Object.entries({...s.pages,...fresh.pages}).forEach(([k,v])=>{
+      const cached=s.pages?.[k];
+      for(const entry of missingProductMedia(v)){
+        const old=(cached?.sections||[]).filter(section=>section.type==='product_image').flatMap(section=>section.media||[]).find(media=>media.url&&(media.entity||media.title)===(entry.media.entity||entry.media.title));
+        if(old)Object.assign(entry.media,old);
+      }
+      pages.set(Number(k),v);
+    });
 
     Object.entries(
       s.checks||{}
@@ -4352,6 +4413,20 @@ async function restore(){
     }
 
   }catch{
+    const savedPages=Object.entries(s.pages||{});
+    if(savedPages.length){
+      plan=s.plan;
+      savedPages.forEach(([k,v])=>pages.set(Number(k),v));
+      Object.entries(s.checks||{}).forEach(([k,v])=>checksets.set(Number(k),new Set(v)));
+      Object.entries(s.controls||{}).forEach(([k,v])=>controls.set(Number(k),v));
+      $('#selection-title').textContent=plan.title;
+      $('#selection-query').textContent=query;
+      renderPlans();
+      if(s.showResult&&pages.has(s.active)){
+        active=s.active;page=pages.get(active);checks=checksets.get(active)||new Set();show();
+      }else go('selection');
+      return;
+    }
     $('#error')
       .textContent=
         '上次方案已过期，原 Query 已为你保留，请重新生成。';

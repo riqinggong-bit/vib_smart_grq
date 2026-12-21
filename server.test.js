@@ -92,3 +92,16 @@ test('verified product dimensions update the simulator and comparison while pres
  assert.equal(result.sections[0].rows[1][1],'59.8×32×32');
  assert.equal(result.sections[1].dimensionReferences.length,1);
 });
+
+test('historical product image retry accepts only a concrete entity and matches the legacy Xiaomi label',async()=>{
+ const {indexedProductSource}=require('./server');
+ assert.equal(indexedProductSource('小米 米家多模网关2').model,'Smart Home Hub 2');
+ const server=createServer();await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const url=`http://127.0.0.1:${server.address().port}/api/product-image`;
+ try{
+  for(const payload of [{},{entity:'预算'},{entity:'x'.repeat(81)}]){
+   const response=await fetch(url,{method:'POST',body:JSON.stringify(payload),headers:{'Content-Type':'application/json'}});
+   assert.equal(response.status,400);
+  }
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});

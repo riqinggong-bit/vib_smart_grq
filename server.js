@@ -1363,6 +1363,8 @@ async function inspectProductPage(sourceUrl,entity,minScore=55,deadline=Date.now
  const finalUrl=response.url||sourceUrl;
  const html=await limitedText(response,1800000);
  const identity=pageIdentityText(html);
+ const brand=productIdentity(entity).brandGroup;
+ if(brand.length&&!brand.some(alias=>compactText(identity).includes(compactText(alias))))return{matched:false,score:0,imageUrl:'',imageSource:'',sourceUrl:finalUrl,identity};
  const match=productMatchScore(identity,entity);
  let score=match.score;
  if(isMarketplaceDetailUrl(finalUrl))score+=8;
@@ -3649,6 +3651,28 @@ function createServer(){
        )
      }
     );
+   }
+
+   // Missing and expired images on saved pages can be repaired without regenerating the answer.
+   if(req.method==='POST'&&route==='/api/product-image'){
+    return body(req,res,async raw=>{
+     let payload;
+     try{payload=JSON.parse(raw);}catch{return send(res,400,{error:'请求格式无效。'});}
+     const entity=typeof payload?.entity==='string'?payload.entity.trim():'';
+     if(!entity||entity.length>80||isGenericCandidateLabel(entity))return send(res,400,{error:'请输入具体品牌及产品型号。'});
+     if(!indexedProductSource(entity)&&!allowRequest(req))return send(res,429,{error:'图片搜索过于频繁，请稍后重试。'});
+     try{
+      const result=await resolveProductMediaItem({entity,title:entity},{});
+      if(!result?.url)return send(res,200,{entity,url:'',status:'unverified'});
+      const image={url:result.url,source:result.source,sourceUrl:result.sourceUrl,imageVerification:result.imageVerification};
+      const session=sessions.get(String(payload.sessionId||''));
+      if(session)for(const page of session.pages.values())for(const section of page?.sections||[]){
+       if(section.type!=='product_image')continue;
+       for(const media of section.media||[])if((media.entity||media.title)===entity)Object.assign(media,image);
+      }
+      return send(res,200,{entity,...image,status:'resolved'});
+     }catch{return send(res,502,{error:'暂时无法获取商品图片，请重试。'});}
+    });
    }
 
    if(
