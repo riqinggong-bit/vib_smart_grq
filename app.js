@@ -521,6 +521,81 @@ function factNote(ids=[]){
    通用组件
 ========================================================= */
 
+function productMediaForText(value){
+  const text=normalizeProductText(value);
+  if(text.length<3)return null;
+  return (page?.sections||[]).filter(s=>s.type==='product_image')
+    .flatMap(s=>s.media||[]).find(m=>{
+      const name=normalizeProductText(m.entity||m.title);
+      return m.url&&name.length>=3&&(text===name||text.includes(name));
+    })||null;
+}
+
+function productThumbnail(value){
+  const media=productMediaForText(value);
+  return media?`<img class="comparison-thumb" src="${esc(media.url)}" alt="${esc(media.entity||media.title)}" loading="lazy" referrerpolicy="no-referrer">`:'';
+}
+
+function mainProductDetails(media){
+  const name=normalizeProductText(media.entity||media.title);
+  const sections=(page?.sections||[]).filter(s=>['table','comparison'].includes(s.type));
+  for(const section of sections){
+    const [header,...rows]=section.rows||[];
+    if(!header)continue;
+    const row=rows.find(r=>normalizeProductText(r[0])===name);
+    if(row)return header.slice(1,5).map((label,i)=>[label,row[i+1]]).filter(pair=>pair[1]);
+    const col=header.findIndex(cell=>normalizeProductText(cell)===name);
+    if(col>0)return rows.slice(0,4).map(r=>[r[0],r[col]]).filter(pair=>pair[1]);
+  }
+  return [];
+}
+
+function simulatorMarkup(section){
+  const key='space:'+page.sections.indexOf(section);
+  const stored=(controls.get(-1)||{})[key]||{};
+  const rows=section.rows||[];
+  const entries=rows.slice(1);
+  const options=entries.filter(row=>row[1]==='option');
+  const selected=Number(stored.selected)||0;
+  const dimensionNames=['长','宽','高'];
+  return `<div class="space-simulator" data-space-key="${esc(key)}">
+    ${options.length?`<div class="space-options" role="group" aria-label="选择候选方案">${options.map((row,i)=>`<button type="button" data-space-option="${i}" aria-pressed="${i===selected}">${esc(row[0])}</button>`).join('')}</div>`:''}
+    <p class="space-note">按实际可用矩形空间与物品外部尺寸估算，允许水平旋转，不叠放。请核实尺寸、开口及不规则结构。</p>
+    <div class="space-fields">${entries.map((row,i)=>`<div class="space-item" data-space-row="${i}" data-role="${esc(row[1])}" data-name="${esc(row[0])}" ${row[1]==='option'&&options.indexOf(row)!==selected?'hidden':''}>
+       <strong>${esc(row[0])}</strong><div>${dimensionNames.map((label,j)=>`<label>${label} (cm)<input type="number" min="0" max="10000" step="0.1" data-space-dimension="${j}" value="${esc(stored.values?.[i]?.[j]??row[j+2]??'')}" placeholder="待核实"></label>`).join('')}${row[1]==='cargo'?`<label>数量<input type="number" min="1" max="20" step="1" data-space-dimension="3" value="${esc(stored.values?.[i]?.[3]??row[5]??'1')}"></label>`:''}</div>
+    </div>`).join('')}</div>
+    <div class="space-result" aria-live="polite"></div><div class="space-floor" aria-label="俯视装载示意图"></div>
+  </div>`;
+}
+
+function updateSpaceSimulator(box,persist=false){
+  const optionButtons=[...box.querySelectorAll('[data-space-option]')];
+  const selected=Math.max(0,optionButtons.findIndex(button=>button.getAttribute('aria-pressed')==='true'));
+  const entries=[...box.querySelectorAll('[data-space-row]')];
+  const values=entries.map(entry=>[...entry.querySelectorAll('input')].map(input=>input.value));
+  const rows=entries.map((entry,i)=>[entry.dataset.name,entry.dataset.role,...values[i]]);
+  const optionEntries=entries.filter(entry=>entry.dataset.role==='option');
+  optionEntries.forEach((entry,i)=>{entry.hidden=i!==selected;});
+  const result=SpaceSimulator.pack(rows,selected);
+  const status=box.querySelector('.space-result'),floor=box.querySelector('.space-floor');
+  if(!result.ready){
+    status.textContent='请填写可用空间的实际长、宽、高，开始模拟。';
+    floor.innerHTML='';
+  }else{
+    const area=result.length*result.width;
+    const used=Math.round(result.usedArea/area*100);
+    const missing=result.unknown.map(p=>p.name);
+    const outside=result.unplaced.map(p=>p.name);
+    status.textContent=`已放置 ${result.placed.length}/${result.total} 件 · 地面占用 ${used}% · 已知物品体积 ${Math.round(result.volume)} L`+(outside.length?` · 当前摆法未放入：${outside.join('、')}`:'')+(missing.length?` · 尺寸待补充：${missing.join('、')}`:'')+(!outside.length&&!missing.length?' · 矩形估算可放置':'');
+    floor.style.aspectRatio=`${result.length}/${result.width}`;
+    floor.innerHTML=result.placed.map(p=>`<div class="space-piece ${p.role==='option'?'space-product':''}" style="left:${p.x/result.length*100}%;top:${p.y/result.width*100}%;width:${p.length/result.length*100}%;height:${p.width/result.width*100}%" title="${esc(p.name)}"><span>${esc(p.name)}</span></div>`).join('');
+  }
+  if(persist){
+    controls.set(-1,{...(controls.get(-1)||{}),[box.dataset.spaceKey]:{selected,values}});
+    save();
+  }
+}
+
 function table(rows,pick=false){
   if(!rows?.length){
     return '';
@@ -538,7 +613,7 @@ function table(rows,pick=false){
             ${
               rows[0]
                 .map(
-                  x=>`<th>${esc(x)}</th>`
+                  x=>`<th>${productThumbnail(x)}${esc(x)}</th>`
                 )
                 .join('')
             }
@@ -561,7 +636,7 @@ function table(rows,pick=false){
                       <td data-label="${esc(headers[j]||'字段')}">
                         ${
                           j===0
-                            ? '<b>'+esc(x)+'</b>'
+                            ? productThumbnail(x)+'<b>'+esc(x)+'</b>'
                             : esc(x)
                         }
                       </td>
@@ -870,16 +945,17 @@ function productMediaActions(
 function mediaCard(
   m,
   product=false,
-  links=[]
+  links=[],
+  lead=false
 ){
   if(product){
     const hasImage=typeof m.url==='string'&&m.url.trim();
 
     return `
-      <article class="product-media-card">
+      <article class="product-media-card ${lead?'product-media-lead':''}">
         <div class="product-media-visual">
           <span class="product-media-badge">
-            ${hasImage?'产品参考图':'图片待核实'}
+            ${lead?'主推 · ':''}${hasImage?'产品参考图':'图片待核实'}
           </span>
 
           ${
@@ -929,6 +1005,7 @@ function mediaCard(
               : ''
           }
 
+          ${lead?`<dl class="product-details">${mainProductDetails(m).map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`:''}
           ${productMediaActions(m,links)}
 
           <div class="product-media-source">
@@ -940,18 +1017,7 @@ function mediaCard(
             }
           </div>
 
-          ${
-            m.searchSuggestions
-              ? `
-                <div
-                  class="google-search-attribution"
-                  style="margin-top:10px;font-size:12px;line-height:1.5;opacity:.78;overflow:auto;"
-                >
-                  ${m.searchSuggestions}
-                </div>
-              `
-              : ''
-          }
+
         </div>
       </article>
     `;
@@ -977,6 +1043,7 @@ function mediaCard(
 }
 
 function mediaBlock(s){
+  if(s.type==='space_simulator')return simulatorMarkup(s);
   const media=
     Array.isArray(s.media)
       ? s.media
@@ -1017,11 +1084,12 @@ function mediaBlock(s){
       <div class="product-media-grid">
         ${
           media
-            .map(m=>
+            .map((m,i)=>
               mediaCard(
                 m,
                 true,
-                s.links||[]
+                s.links||[],
+                i===0
               )
             )
             .join('')
@@ -1045,7 +1113,8 @@ function isMediaSection(s){
   return [
     'image',
     'image_gallery',
-    'product_image'
+    'product_image',
+    'space_simulator'
   ].includes(s?.type);
 }
 
@@ -1144,7 +1213,8 @@ function section(s,n){
     [
       'image',
       'image_gallery',
-      'product_image'
+      'product_image',
+      'space_simulator'
     ].includes(s.type)
   ){
     c=mediaBlock(s);
@@ -3230,6 +3300,17 @@ function updateCalc(){
 }
 
 function bindResultEvents(){
+  document.querySelectorAll('.space-simulator').forEach(box=>{
+    updateSpaceSimulator(box);
+    box.addEventListener('input',event=>{if(event.target.matches('input'))updateSpaceSimulator(box,true);});
+    box.addEventListener('click',event=>{
+      const selected=event.target.closest('[data-space-option]');
+      if(!selected)return;
+      box.querySelectorAll('[data-space-option]').forEach(button=>button.setAttribute('aria-pressed',String(button===selected)));
+      updateSpaceSimulator(box,true);
+    });
+  });
+  document.querySelectorAll('.comparison-thumb').forEach(img=>img.addEventListener('error',()=>img.remove(),{once:true}));
   /*
    * 即使远端图片在生成页面后临时失效，也不展示破图。
    * 运行时降级成“暂无可信产品图”。
@@ -3915,6 +3996,8 @@ $('#query-form').onsubmit=
       historyLoaded=false;
 
       pages.clear();
+      checksets.clear();
+      controls.clear();
 
       $('#selection-title')
         .textContent=

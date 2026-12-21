@@ -156,7 +156,7 @@ function selectedImages(page){
 }
 
 const layouts=['hand','terminal','magazine','ice','minimal','app','neon'];
-const types=['narrative','steps','cards','table','checklist','timeline','comparison','calculator','barChart','image','image_gallery','product_image'];
+const types=['narrative','steps','cards','table','checklist','timeline','comparison','calculator','barChart','image','image_gallery','product_image','space_simulator'];
 
 const factSchema={
  type:'object',
@@ -1043,6 +1043,10 @@ function entityMatch(text='',entity=''){
 function brandAliasGroups(){
  return [
   ['小米','米家','xiaomi','mijia'],
+  ['冰虎','alpicool'],
+  ['英得尔','indelb','indel b'],
+  ['iceco'],
+  ['挪客','naturehike'],
   ['霍尼韦尔','honeywell'],
   ['352'],
   ['戴森','dyson'],
@@ -1128,7 +1132,7 @@ function productIdentity(entity=''){
   'the','with','for','and','home','official','旗舰','官方'
  ]);
  const strongCodes=asciiParts
-  .filter(x=>x.length>=4&&/[0-9]/.test(x))
+  .filter(x=>x.length>=3&&/[0-9]/.test(x)&&/[a-z]/.test(x))
   .sort((a,b)=>b.length-a.length);
  let stripped=compact;
  for(const alias of brandGroup){
@@ -1176,7 +1180,10 @@ function productMatchScore(text='',entity=''){
   reasons.push(`model-key:${id.modelKey}`);
  }
 
- const codeHit=id.strongCodes.find(code=>hay.includes(code));
+ const codeHit=id.strongCodes.find(code=>{
+  const parts=String(text).toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g)||[];
+  return parts.some(part=>compactText(part)===code);
+ });
  if(codeHit){
   modelScore=Math.max(modelScore,65);
   reasons.push(`model-code:${codeHit}`);
@@ -1487,9 +1494,10 @@ async function searchMarketplaceProductPages(entity){
   .slice(0,10);
 }
 
-async function searchMarketplaceImageCards(entity){
- const q=encodeURIComponent(
-  `${entity} (site:item.jd.com OR site:item.taobao.com OR site:detail.tmall.com)`
+async function searchMarketplaceImageCards(entity,marketplaceOnly=true){
+ const q=encodeURIComponent(marketplaceOnly
+  ? `${entity} (site:item.jd.com OR site:item.taobao.com OR site:detail.tmall.com)`
+  : `${entity} 产品 实物 官方`
  );
  const html=await searchHtml(
   `https://www.bing.com/images/search?q=${q}&form=HDRSC3&first=1&count=30`
@@ -1508,7 +1516,8 @@ async function searchMarketplaceImageCards(entity){
   const sourceUrl=data.purl||'';
   const title=clean(data.t||data.desc||'',160);
   if(!/^https?:\/\//.test(imageUrl))continue;
-  if(!isMarketplaceDetailUrl(sourceUrl))continue;
+  if(marketplaceOnly&&!isMarketplaceDetailUrl(sourceUrl))continue;
+  if(!/^https?:\/\//.test(sourceUrl)||!plausibleProductImageUrl(imageUrl))continue;
   const match=productMatchScore(`${title} ${sourceUrl}`,entity);
   const score=match.score+10;
   if(score<55)continue;
@@ -1518,7 +1527,7 @@ async function searchMarketplaceImageCards(entity){
    title,
    score,
    reasons:match.reasons,
-   source:`${marketplaceLabel(sourceUrl)}搜索结果`
+   source:marketplaceOnly?`${marketplaceLabel(sourceUrl)}搜索结果`:'Bing 图片搜索'
   });
  }
  return out
@@ -1677,23 +1686,18 @@ async function materializeGroundedImage(candidate){
   }catch{return null;}
  }
 
- if(candidate.uri&&/^https:\/\//.test(candidate.uri)){
+ if(candidate.uri&&/^https?:\/\//.test(candidate.uri)){
   try{
-   const response=await fetch(candidate.uri,{
-    signal:AbortSignal.timeout(12000),
-    headers:{
-     'x-goog-api-key':geminiImageApiKey(),
-     Accept:'image/*'
-    }
-   });
-   if(!response.ok)return null;
-   const mimeType=String(response.headers.get('content-type')||candidate.mimeType||'').split(';')[0];
-   if(!mimeType.startsWith('image/'))return null;
-   const buffer=Buffer.from(await response.arrayBuffer());
-   if(!buffer.length||buffer.length>6*1024*1024)return null;
+   const response=await fetchRemote(candidate.uri,{headers:{Accept:'image/*'}});
+   if(!response?.ok)return null;
+   const mimeType=String(response.headers.get('content-type')||'').split(';')[0];
+   if(!/^image\/(?:png|jpeg|webp|gif|avif)$/.test(mimeType))return null;
+   const buffer=await limitedBuffer(response);
+   if(!buffer?.length)return null;
    return{buffer,mimeType};
   }catch{return null;}
  }
+
  return null;
 }
 
@@ -1801,7 +1805,7 @@ async function searchProductImageWithGemini(entity){
    sourceUrl:candidate.sourceUrl
   });
 
-  if(!verification.match||verification.confidence<0.72)continue;
+  if(!verification.match||verification.confidence<0.72||!candidate.sourceUrl)continue;
 
   const id=cacheGroundedImage(image,candidate);
   return{
@@ -1843,37 +1847,71 @@ function mediaEvidenceUrls(item,plan){
  return[...new Set(urls)].slice(0,6);
 }
 
+async function verifySearchImage(candidate,entity,deadline){
+ if(Date.now()>deadline||!candidate.sourceUrl||productMatchScore(candidate.title,entity).score<75)return null;
+ const image=await materializeGroundedImage({uri:candidate.imageUrl});
+ if(!image||image.buffer.length>1000000||!/^image\/(png|jpeg|webp|gif)$/.test(image.mimeType))return null;
+ try{
+  const schema={type:'object',required:['match','confidence','reason'],properties:{match:{type:'boolean'},confidence:{type:'number'},reason:{type:'string'}}};
+  const result=await requestModel(`目标型号：${entity}；图片搜索结果标题：${candidate.title}`,
+   '核对图像中的商品与目标品牌及具体型号。仅在搜索标题精确标明目标型号且商品外观与该型号一致时返回match=true，无法确认型号、图片为广告、配件、相似商品时返回false。',schema,
+   response=>jsonOf(response,'商品图片核对'),false,[{mimeType:image.mimeType,data:image.buffer.toString('base64')}]);
+  if(result.match!==true||Number(result.confidence)<0.85)return null;
+  const id=cacheGroundedImage(image,{sourceUrl:candidate.sourceUrl,title:candidate.title});
+  return {url:`/api/grounded-product-image/${id}`,source:candidate.source||'互联网图片搜索',sourceUrl:candidate.sourceUrl,
+   imageVerification:clean(result.reason,180),confidence:Number(result.confidence)};
+ }catch{return null;}
+}
+
+// A fallback image must be attached to a product page identifying the same model.
+// The search result alone does not establish that relationship.
+async function searchVerifiedProductPage(item,plan,deadline){
+ const entity=item.entity||item.title;
+ const evidence=mediaEvidenceUrls(item,plan);
+ const searches=await Promise.allSettled([
+  searchProductSources(entity),
+  searchMarketplaceImageCards(entity,false)
+ ]);
+ const results=searches.flatMap(result=>result.status==='fulfilled'?result.value:[]);
+ const sources=[...new Set([...evidence,...results.map(result=>result.sourceUrl||result.url)])].slice(0,8);
+ const inspect=async sourceUrl=>{
+  if(Date.now()>deadline)return null;
+  const match=await inspectProductPage(sourceUrl,entity,75);
+  if(!match.matched||!match.imageUrl)return null;
+  // Structured product markup or a semantic image on a matching page is preferred.
+  const semantic=['jsonld-product','img-semantic','itemprop-image'].includes(match.imageSource);
+  if(!semantic&&match.score<95)return null;
+  const image=await materializeGroundedImage({uri:match.imageUrl});
+  if(!image)return null;
+  const id=cacheGroundedImage(image,{sourceUrl:match.sourceUrl,title:entity});
+  return {url:`/api/grounded-product-image/${id}`,source:`${new URL(match.sourceUrl).hostname} · 产品页`,sourceUrl:match.sourceUrl,
+   imageVerification:semantic?'产品页面型号与图片标记匹配':'产品页面名称匹配，主图来自页面元数据'};
+ };
+ // Process likely product pages concurrently to bound latency.
+ const candidates=results.filter(result=>result.imageUrl).slice(0,3);
+ const jobs=[...sources.map(inspect),...candidates.map(candidate=>verifySearchImage(candidate,entity,deadline))];
+ return Promise.any(jobs.map(job=>job.then(result=>result||Promise.reject(Error('No verified product image'))))).catch(()=>null);
+}
+
 async function resolveProductMediaItem(item,plan){
  const entity=clean(item.entity||item.title||'',80);
- if(!entity)return null;
- console.log(`[product-image] resolving with Gemini: ${entity}`);
-
- try{
-  const result=await searchProductImageWithGemini(entity);
-  if(!result){
-   console.warn(`[product-image] Gemini found no verified image: ${entity}`);
-   return null;
-  }
-
-  console.log(
-   `[product-image] Gemini image OK: ${entity}, confidence=${result.confidence}`
-  );
-
-  return{
-   ...item,
-   entity,
-   title:item.title||entity,
-   url:result.url,
-   source:result.source,
-   sourceUrl:result.sourceUrl,
-   searchSuggestions:result.searchSuggestions||'',
-   imageConfidence:result.confidence,
-   imageVerification:result.reason||''
-  };
- }catch(error){
-  console.error(`[product-image] Gemini search failed: ${entity}`,error);
+ if(!entity||isGenericCandidateLabel(entity))return null;
+ const deadline=Date.now()+35000;
+ const fallback=searchVerifiedProductPage({...item,entity},plan,deadline).catch(()=>null);
+ const useOfficial=Boolean(process.env.GEMINI_IMAGE_SEARCH_API_KEY)||(!isCloseAI&&Boolean(geminiImageApiKey()));
+ const official=useOfficial?searchProductImageWithGemini(entity).catch(error=>{
+  console.warn(`[product-image] Gemini search failed: ${entity}`,error.message);
   return null;
- }
+ }):Promise.resolve(null);
+ let timer;
+ const result=await Promise.race([
+  Promise.any([official,fallback].map(job=>job.then(value=>value||Promise.reject(Error('No verified product image'))))).catch(()=>null),
+  new Promise(resolve=>{timer=setTimeout(()=>resolve(null),35000);timer.unref?.();})
+ ]);
+ clearTimeout(timer);
+ if(!result)return null;
+ return {...item,entity,title:item.title||entity,url:result.url,source:result.source,sourceUrl:result.sourceUrl,
+  imageConfidence:result.confidence,imageVerification:result.reason||result.imageVerification||''};
 }
 
 function productSeedsFromLinks(section){
@@ -2083,25 +2121,6 @@ function ensureProductImageSection(page,plan,query=''){
 
  let insertAt=Math.max(0,sourceIndex);
 
- if(page.sections.length>=8){
-  let removeAt=-1;
-
-  for(let i=page.sections.length-1;i>=0;i--){
-   if(i!==sourceIndex&&['narrative','cards','steps','checklist','timeline'].includes(page.sections[i].type)){
-    removeAt=i;
-    break;
-   }
-  }
-
-  if(removeAt<0){
-   removeAt=page.sections.findIndex((_,i)=>i!==sourceIndex);
-  }
-
-  if(removeAt>=0){
-   page.sections.splice(removeAt,1);
-   if(removeAt<insertAt)insertAt--;
-  }
- }
 
  page.sections.splice(
   Math.max(0,Math.min(insertAt,page.sections.length)),
@@ -2238,6 +2257,24 @@ function parsePlan(o){
  return p;
 }
 
+function normalizeSpaceRows(rows){
+ const normalized=[['物品名称','角色','长度cm','宽度cm','高度cm','数量']];
+ for(const row of rows.slice(1,20)){
+  const [name,role,...values]=row;
+  if(!name||!['space','option','cargo'].includes(role))continue;
+  if(role==='space'&&normalized.some(item=>item[1]==='space'))continue;
+  const dimensions=values.slice(0,3).map(value=>{
+   const number=Number(value);
+   return Number.isFinite(number)&&number>0&&number<=10000?String(number):'';
+  });
+  while(dimensions.length<3)dimensions.push('');
+  const quantity=role==='cargo'?Math.max(1,Math.min(20,Math.floor(Number(values[3])||1))):1;
+  normalized.push([clean(name,80),role,...dimensions,String(quantity)]);
+ }
+ const space=normalized.find(row=>row[1]==='space');
+ return [normalized[0],space||['可用空间','space','','','','1'],...normalized.slice(1).filter(row=>row[1]!=='space')];
+}
+
 function parsePage(o){
  const p=jsonOf(o,'页面');
 
@@ -2307,6 +2344,7 @@ function parsePage(o){
  }
 
  for(const s of p.sections){
+  if(s.type==='space_simulator')s.rows=normalizeSpaceRows(s.rows);
   s.media=normalizeMedia(
    s.media,
    s.type==='product_image'
@@ -2841,10 +2879,10 @@ async function requestModel(
 }
 
 const planPrompt=
- '理解用户真正要完成的任务，提取全部硬约束，并规划恰好七种呈现同一份最终答案的网页形态。七种形态依次对应 hand、terminal、magazine、ice、minimal、app、neon；它们只改变叙事顺序、视觉重点与交互方式，不得改变事实、计算、候选项或最终结论。sharedFacts 是统一事实账本：用户内容标 user/provided，无法核实的外部信息标 fact/unverified，假设标 assumption/unverified，计算标 calculation/provided；只有能由搜索引用元数据直接支撑的外部事实才允许最终升级为 verified；不得伪造来源、价格、库存、参数或商品详情 URL。每个形态给出适合的阅读场景、重点、相同交付目标、3至6节统一内容大纲与有效组件。当任务涉及商品推荐、产品选型、品牌型号对比时，把 product_image 作为建议组件之一。普通上传图片主要用于理解，不默认要求把原图展示出来。严格限制文字，中文，不追问。';
+ '理解用户真正要完成的任务，提取全部硬约束，并规划恰好七种呈现同一份最终答案的网页形态。七种形态依次对应 hand、terminal、magazine、ice、minimal、app、neon；它们只改变叙事顺序、视觉重点与交互方式，不得改变事实、计算、候选项或最终结论。sharedFacts 是统一事实账本：用户内容标 user/provided，无法核实的外部信息标 fact/unverified，假设标 assumption/unverified，计算标 calculation/provided；只有能由搜索引用元数据直接支撑的外部事实才允许最终升级为 verified；不得伪造来源、价格、库存、参数或商品详情 URL。每个形态给出适合的阅读场景、重点、相同交付目标、3至6节统一内容大纲与有效组件。当任务涉及商品推荐、产品选型、品牌型号对比时，把 product_image 作为建议组件之一。涉及后备箱、行李箱、收纳空间、货架或装载空间的尺寸适配和空间分配任务，建议 space_simulator 组件。普通上传图片主要用于理解，不默认要求把原图展示出来。严格限制文字，中文，不追问。';
 
 const pagePrompt=
- '生成一份真正完成用户任务的统一内容结果，之后会被七种界面共同渲染。必须保留全部约束，先给关键判断，再展示思考路径、可比较的信息、可执行步骤与最终选择。若任务涉及购买、品牌、产品选型或商品对比：至少列出3个不同品牌或候选项，分别写清适用人群、关键区别、风险和待核实参数；优先生成type=product_image的section，位置靠近推荐结论或对比表。product_image的media为每个主要候选商品保留一条记录，entity和title写具体品牌+型号，caption写一句与需求相关的推荐理由；如果能核实官网页、品牌页或可信商品页，把页面写入sourceUrl并写明source。直接图片URL只有确认是真实可访问图片时才填写url；无法确认时url返回空字符串，不得编造，后端会继续主动搜索产品页和产品图。product_image的links中为候选项给出搜索入口，label写候选名称，query写完整品牌型号关键词，channel在official、jd、taobao中选择。系统会安全生成站内搜索链接，不得编造商品详情URL。当存在用户上传的原始图片时，必须重新直接观察图片，不得只依赖originalQuery或sharedFacts；明显可见的主体、动物、家具、设备、文字、布局、颜色和空间信息应纳入结果；看不清或无法确认的细节标“图片信息待核实”，禁止臆测。普通上传图片主要作为理解输入，除非用户明确要求展示原图，否则不要为了展示上传图片而使用image组件。image_gallery用于明确需要多图展示的任务。除product_image外，media里只能填写真实可访问的图片URL；所有media记录都必须带title、caption、source、sourceUrl、entity和factIds。所有外部事实必须来自sharedFacts；无法核实的参数或价格明确写待核实，不得伪造来源或精确数据。图片只用于视觉展示，不得把图片本身当作参数事实证据。内容要具体。calculator用rows表示输入字段，第一行固定为[名称,初值,最小值,最大值,步长,单位]；items第一项只用sum或product。comparison/table/barChart使用rows且第一行表头，barChart第二列为数字。checklist/timeline/steps/cards用items。未使用字段返回空数组。用中文。';
+ '生成一份真正完成用户任务的统一内容结果，之后会被七种界面共同渲染。必须保留全部约束，先给关键判断，再展示思考路径、可比较的信息、可执行步骤与最终选择。若任务涉及购买、品牌、产品选型或商品对比：至少列出3个有明确真实品牌及型号的不同候选项，禁止将车型、营销描述或功能描述拼成不存在的型号；优先列出能够从公开产品页核实的型号，一律将型号名称在对比表和图片记录中保持完全一致，第一款为主推；分别写清适用人群、关键区别、风险和待核实参数；优先生成type=product_image的section，位置靠近推荐结论或对比表。product_image的media为每个主要候选商品保留一条记录，entity和title写具体品牌+型号，caption写一句与需求相关的推荐理由；如果能核实官网页、品牌页或可信商品页，把页面写入sourceUrl并写明source。直接图片URL只有确认是真实可访问图片时才填写url；无法确认时url返回空字符串，不得编造，后端会继续主动搜索产品页和产品图。product_image的links中为候选项给出搜索入口，label写候选名称，query写完整品牌型号关键词，channel在official、jd、taobao中选择。系统会安全生成站内搜索链接，不得编造商品详情URL。当存在用户上传的原始图片时，必须重新直接观察图片，不得只依赖originalQuery或sharedFacts；明显可见的主体、动物、家具、设备、文字、布局、颜色和空间信息应纳入结果；看不清或无法确认的细节标“图片信息待核实”，禁止臆测。普通上传图片主要作为理解输入，除非用户明确要求展示原图，否则不要为了展示上传图片而使用image组件。image_gallery用于明确需要多图展示的任务。除product_image外，media里只能填写真实可访问的图片URL；所有media记录都必须带title、caption、source、sourceUrl、entity和factIds。所有外部事实必须来自sharedFacts；无法核实的参数或价格明确写待核实，不得伪造来源或精确数据。图片只用于视觉展示，不得把图片本身当作参数事实证据。内容要具体。calculator用rows表示输入字段，第一行固定为[名称,初值,最小值,最大值,步长,单位]；items第一项只用sum或product。comparison/table/barChart使用rows且第一行表头，barChart第二列为数字。checklist/timeline/steps/cards用items。涉及后备箱、行李、货架、收纳等实际尺寸空间适配时，必须生成 space_simulator：rows 第一行为[物品名称,角色,长度cm,宽度cm,高度cm,数量]，第一条数据行为可用空间，角色为space，随后为可选型号角色option（各型号互斥，每次仅选择一个），以及随行物品角色cargo；全部尺寸用厘米纯数字，未知填空字符串，合理估算也必须在intro明确是估算且需要核实。不能用容积或产品内部容量代替可用空间外部尺寸。允许仅有space和cargo。若用户提供尺寸优先保留。模拟器中的候选名必须与对比表和图片记录一致。未使用字段返回空数组。用中文。';
 
 const planQuery=
  (q,images=[])=>requestModel(
@@ -3779,6 +3817,7 @@ function createServer(){
     ![
      '/index.html',
      '/app.js',
+     '/space-simulator.js',
      '/styles.css',
      '/product-links.css',
      '/loading.css',
@@ -3846,5 +3885,6 @@ module.exports={
  readSignedAccountSession,
  marketplaceResults,
  productMatchScore,
- ensureProductImageSection
+ ensureProductImageSection,
+ normalizeSpaceRows
 };

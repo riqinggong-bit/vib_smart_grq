@@ -27,3 +27,29 @@ test('规划预算表不会被当作商品，真实商品比较仍然生成图�
  const rowComparison={type:'table',rows:[['候选商品','价格','容量'],['海尔冰箱 BCD-500','4000','500L'],['美的冰箱 BCD-480','3800','480L']]};
  assert.equal(ensureProductImageSection({sections:[rowComparison]},{taskType:'商品决策'},'选购冰箱').sections[0].media.length,2);
 });
+
+test('space simulator normalizes invalid dimensions and keeps unknowns editable',()=>{
+ const {normalizeSpaceRows}=require('./server');
+ const rows=normalizeSpaceRows([['名称','角色','长','宽','高','数量'],['冰箱','option','60','40','35','1'],['帐篷','cargo','','-2','30','2'],['行李','cargo','30','20','20','100']]);
+ assert.deepEqual(rows[1],['可用空间','space','','','','1']);
+ assert.deepEqual(rows[3],['帐篷','cargo','','','30','2']);
+ assert.equal(rows[4][5],'20');
+});
+
+test('space simulator selects one candidate, rotates boxes and rejects missing or excessive dimensions',()=>{
+ const {pack}=require('./space-simulator');
+ const rows=[['后备箱','space','100','60','50','1'],['A','option','60','70','30','1'],['B','option','40','40','60','1'],['椅子','cargo','30','30','20','2'],['帐篷','cargo','','20','20','1']];
+ const a=pack(rows,0);
+ assert.equal(a.ready,true);
+ assert.equal(a.placed.length,3);
+ assert.equal(a.placed.find(p=>p.name==='A').length,70);
+ assert.equal(a.unknown.length,1);
+ assert.equal(a.unplaced.length,0);
+ const b=pack(rows,1);
+ assert.equal(b.unplaced[0].name,'B');
+ assert.equal(b.placed.some(p=>p.name==='A'),false);
+ assert.equal(pack([['后备箱','space','','60','50','1']],0).ready,false);
+ for(const p of a.placed)for(const q of a.placed){
+  if(p!==q)assert.ok(p.x+p.length<=q.x||q.x+q.length<=p.x||p.y+p.width<=q.y||q.y+q.width<=p.y);
+ }
+});
