@@ -521,13 +521,17 @@ function factNote(ids=[]){
    通用组件
 ========================================================= */
 
+function productLabelKey(value){
+  return normalizeProductText(String(value||'').replace(/[（(](?:主推|备选|首选|推荐|推荐款|次选)[）)]\s*$/,'').trim());
+}
+
 function productMediaForText(value){
-  const text=normalizeProductText(value);
+  const text=productLabelKey(value);
   if(text.length<3)return null;
   return (page?.sections||[]).filter(s=>s.type==='product_image')
     .flatMap(s=>s.media||[]).find(m=>{
-      const name=normalizeProductText(m.entity||m.title);
-      return m.url&&name.length>=3&&(text===name||text.includes(name));
+      const name=productLabelKey(m.entity||m.title);
+      return m.url&&name.length>=3&&(text===name||text===productLabelKey(m.title));
     })||null;
 }
 
@@ -537,14 +541,14 @@ function productThumbnail(value){
 }
 
 function mainProductDetails(media){
-  const name=normalizeProductText(media.entity||media.title);
+  const name=productLabelKey(media.entity||media.title);
   const sections=(page?.sections||[]).filter(s=>['table','comparison'].includes(s.type));
   for(const section of sections){
     const [header,...rows]=section.rows||[];
     if(!header)continue;
-    const row=rows.find(r=>normalizeProductText(r[0])===name);
+    const row=rows.find(r=>productLabelKey(r[0])===name);
     if(row)return header.slice(1,5).map((label,i)=>[label,row[i+1]]).filter(pair=>pair[1]);
-    const col=header.findIndex(cell=>normalizeProductText(cell)===name);
+    const col=header.findIndex(cell=>productLabelKey(cell)===name);
     if(col>0)return rows.slice(0,4).map(r=>[r[0],r[col]]).filter(pair=>pair[1]);
   }
   return [];
@@ -637,7 +641,7 @@ function table(rows,pick=false){
                         ${
                           j===0
                             ? productThumbnail(x)+'<b>'+esc(x)+'</b>'
-                            : esc(x)
+                            : productThumbnail(x)+esc(x)
                         }
                       </td>
                     `).join('')

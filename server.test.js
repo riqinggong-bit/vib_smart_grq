@@ -53,3 +53,13 @@ test('space simulator selects one candidate, rotates boxes and rejects missing o
   if(p!==q)assert.ok(p.x+p.length<=q.x||q.x+q.length<=p.x||p.y+p.width<=q.y||q.y+q.width<=p.y);
  }
 });
+
+test('public product image index requires an exact model and a matching brand',()=>{
+ const {indexedProductSource}=require('./server');
+ assert.equal(indexedProductSource('冰虎 Alpicool TW35 车载冰箱').model,'TW35');
+ assert.equal(indexedProductSource('英得尔 T20S').model,'T20S');
+ assert.equal(indexedProductSource('冰虎 C20S'),null);
+ assert.equal(indexedProductSource('其他品牌 TW35'),null);
+ assert.equal(indexedProductSource('ICECO J20L'),null);
+ assert.ok(indexedProductSource('Alpicool TA55').sourceUrl.startsWith('https://'));
+});

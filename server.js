@@ -1,5 +1,6 @@
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),dns=require('dns').promises,net=require('net');
 const database=require('./database');
+const productImageSources=require('./product-image-sources.json');
 const root=__dirname;if(fs.existsSync(path.join(root,'.env')))process.loadEnvFile(path.join(root,'.env'));
 const model=process.env.GEMINI_MODEL||process.env.OPENAI_MODEL||'gpt-4.1-mini',isGemini=model.startsWith('gemini-');
 const apiKey=()=>isGemini?(process.env.GEMINI_API_KEY||process.env.OPENAI_API_KEY):process.env.OPENAI_API_KEY;
@@ -1457,17 +1458,64 @@ function searchResultScore(result,entity){
  return score;
 }
 
+async function searchGroundedProductSources(entity){
+ if(!isGemini||!apiKey())return [];
+ const query=`使用 Google 搜索精确型号“${entity}”的真实品牌官网或可信经销商商品页，不要搜索相似型号。返回网页名称及实际网址，优先具体产品页，不要生成图片。`;
+ try{
+  const response=await fetch(`${geminiBase}/v1beta/models/${encodeURIComponent(model)}:generateContent`,{
+   method:'POST',signal:AbortSignal.timeout(18000),
+   headers:{'Content-Type':'application/json','x-goog-api-key':apiKey()},
+   body:JSON.stringify({contents:[{parts:[{text:query}]}],tools:[{googleSearch:{}}],generationConfig:{maxOutputTokens:600}})
+  });
+  if(!response.ok)return [];
+  const data=await response.json();
+  const results=[];
+  for(const candidate of data.candidates||[]){
+   for(const chunk of candidate.groundingMetadata?.groundingChunks||[]){
+    if(/^https?:\/\//.test(chunk.web?.uri||''))results.push({url:chunk.web.uri,title:chunk.web.title||entity,engine:'Gemini Google Search'});
+   }
+   // Some compatible gateways return citation URLs in text rather than metadata.
+   // Every URL is independently inspected for the exact product before use.
+   for(const part of candidate.content?.parts||[]){
+    for(const url of String(part.text||'').match(/https?:\/\/[^\s)\]<>"，。]+/g)||[]){
+     results.push({url,title:entity,engine:'Gemini source candidate'});
+    }
+   }
+  }
+  return results.filter((result,i,all)=>all.findIndex(other=>other.url===result.url)===i).slice(0,6);
+ }catch{return [];}
+}
+
+function indexedProductSource(entity,records=productImageSources){
+ const text=String(entity||'').toLowerCase();
+ const tokens=text.match(/[a-z0-9]+(?:-[a-z0-9]+)*/g)||[];
+ return records.find(record=>tokens.includes(record.model.toLowerCase())&&record.brands.some(brand=>compactText(text).includes(compactText(brand))))||null;
+}
+
+async function indexedProductMedia(entity){
+ const record=indexedProductSource(entity);
+ if(!record)return null;
+ const image=await materializeGroundedImage({uri:record.imageUrl});
+ if(!image)return null;
+ const id=cacheGroundedImage(image,{sourceUrl:record.sourceUrl,title:entity});
+ return{url:`/api/grounded-product-image/${id}`,source:record.source,sourceUrl:record.sourceUrl,imageVerification:'公开来源的具体型号实物图，已核对图片与型号'};
+}
+
 async function searchProductSources(entity){
- const query=`"${entity}" 官方 产品`;
+ const query=`${entity} 官方 产品`;
+ const identity=productIdentity(entity);
+ const englishBrand=identity.brandGroup.find(brand=>/^[a-z ]+$/i.test(brand));
+ const englishQuery=englishBrand&&identity.strongCodes.length?`${englishBrand} ${identity.strongCodes[0]} product`:query;
  const settled=await Promise.allSettled([
   searchDuckQuery(query),
-  searchBingQuery(query)
+  searchBingQuery(englishQuery),
+  searchGroundedProductSources(entity)
  ]);
  const all=settled.flatMap(x=>x.status==='fulfilled'?x.value:[]);
  return all
   .filter((x,i,a)=>a.findIndex(y=>y.url===x.url)===i)
   .map(x=>({...x,score:searchResultScore(x,entity)}))
-  .filter(x=>x.score>=45)
+  .filter(x=>x.score>=45||x.engine==='Gemini Google Search')
   .sort((a,b)=>b.score-a.score)
   .slice(0,8);
 }
@@ -1896,6 +1944,8 @@ async function searchVerifiedProductPage(item,plan,deadline){
 async function resolveProductMediaItem(item,plan){
  const entity=clean(item.entity||item.title||'',80);
  if(!entity||isGenericCandidateLabel(entity))return null;
+ const indexed=await indexedProductMedia(entity).catch(()=>null);
+ if(indexed)return {...item,entity,title:item.title||entity,...indexed};
  const deadline=Date.now()+35000;
  const fallback=searchVerifiedProductPage({...item,entity},plan,deadline).catch(()=>null);
  const useOfficial=Boolean(process.env.GEMINI_IMAGE_SEARCH_API_KEY)||(!isCloseAI&&Boolean(geminiImageApiKey()));
@@ -3886,5 +3936,6 @@ module.exports={
  marketplaceResults,
  productMatchScore,
  ensureProductImageSection,
- normalizeSpaceRows
+ normalizeSpaceRows,
+ indexedProductSource
 };
