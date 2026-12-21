@@ -73,5 +73,24 @@
       29.4
     ],
     "dimensionsSource": "https://prod-1304828441.cos.ap-guangzhou.myqcloud.com/product/model/manual/1751447114388.pdf"
+  },
+  {
+    "brands": [
+      "小米",
+      "米家",
+      "Xiaomi"
+    ],
+    "model": "Smart Home Hub 2",
+    "names": [
+      "小米智能多模网关2",
+      "小米多模网关2",
+      "米家多模网关2",
+      "米家智能多模网关2",
+      "Xiaomi智能多模网关2",
+      "Xiaomi Smart Home Hub 2"
+    ],
+    "source": "小米全球官网产品图",
+    "sourceUrl": "https://www.mi.com/global/product/xiaomi-smart-home-hub-2/",
+    "imageUrl": "https://i02.appmifile.com/503_operatorx_operatorx_opx/05/06/2023/5aab34aa74fb0aae4286d0f5f1107ade.png"
   }
 ]
