@@ -1,5 +1,6 @@
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),dns=require('dns').promises,net=require('net');
 const database=require('./database');
+const {imageSize}=require('image-size');
 const productImageSources=require('./product-image-sources.json');
 const root=__dirname;if(fs.existsSync(path.join(root,'.env')))process.loadEnvFile(path.join(root,'.env'));
 const model=process.env.GEMINI_MODEL||process.env.OPENAI_MODEL||'gpt-4.1-mini',isGemini=model.startsWith('gemini-');
@@ -879,6 +880,8 @@ function imgTagCandidates(html,pageUrl,entity){
    const r=new RegExp(`${name}=["']([^"']+)["']`,'i');
    return (tag.match(r)||[])[1]||'';
   };
+  const width=Number(attr('width')),height=Number(attr('height'));
+  if((width&&width<140)||(height&&height<140)||(width&&height&&Math.max(width,height)/Math.min(width,height)>4))continue;
   const identity=`${attr('alt')} ${attr('title')} ${attr('aria-label')}`;
   const match=productMatchScore(identity,entity);
   if(match.score<45)continue;
@@ -1044,6 +1047,7 @@ function entityMatch(text='',entity=''){
 function brandAliasGroups(){
  return [
   ['小米','米家','xiaomi','mijia'],
+  ['绿米','aqara'],
   ['冰虎','alpicool'],
   ['英得尔','indelb','indel b'],
   ['iceco'],
@@ -1368,13 +1372,14 @@ async function inspectProductPage(sourceUrl,entity,minScore=55){
  }
  for(const candidate of pageImageCandidates(html,finalUrl,entity)){
   if(!plausibleProductImageUrl(candidate.url))continue;
-  const verified=await verifiedImageUrl(candidate.url);
-  if(verified){
+  const image=await materializeGroundedImage({uri:candidate.url});
+  if(isUsableProductImage(image)){
    return{
     matched:true,
     score,
     reasons:match.reasons,
-    imageUrl:verified,
+    imageUrl:candidate.url,
+    image,
     imageSource:candidate.source,
     sourceUrl:finalUrl,
     identity
@@ -1496,7 +1501,7 @@ async function indexedProductMedia(entity){
  const record=indexedProductSource(entity);
  if(!record)return null;
  const image=await materializeGroundedImage({uri:record.imageUrl});
- if(!image)return null;
+ if(!isUsableProductImage(image))return null;
  const id=cacheGroundedImage(image,{sourceUrl:record.sourceUrl,title:entity});
  return{url:`/api/grounded-product-image/${id}`,source:record.source,sourceUrl:record.sourceUrl,imageVerification:'公开来源的具体型号实物图，已核对图片与型号'};
 }
@@ -1749,6 +1754,14 @@ async function materializeGroundedImage(candidate){
  return null;
 }
 
+function isUsableProductImage(image){
+ if(!image?.buffer)return false;
+ try{
+  const {width,height}=imageSize(image.buffer);
+  return width>=140&&height>=140&&Math.max(width,height)/Math.min(width,height)<=4;
+ }catch{return false;}
+}
+
 function parseImageVerification(text=''){
  const line=String(text||'').trim().split(/\r?\n/).find(Boolean)||'';
  const m=line.match(/^(MATCH|NO_MATCH|NO|YES)\s*\|\s*([01](?:\.\d+)?)\s*\|\s*(.*)$/i);
@@ -1835,7 +1848,7 @@ async function searchProductImageWithGemini(entity){
 
  for(const candidate of candidates.slice(0,6)){
   const image=await materializeGroundedImage(candidate);
-  if(!image)continue;
+  if(!isUsableProductImage(image))continue;
 
   let verification;
   try{
@@ -1898,7 +1911,7 @@ function mediaEvidenceUrls(item,plan){
 async function verifySearchImage(candidate,entity,deadline){
  if(Date.now()>deadline||!candidate.sourceUrl||productMatchScore(candidate.title,entity).score<75)return null;
  const image=await materializeGroundedImage({uri:candidate.imageUrl});
- if(!image||image.buffer.length>1000000||!/^image\/(png|jpeg|webp|gif)$/.test(image.mimeType))return null;
+ if(!isUsableProductImage(image)||image.buffer.length>1000000||!/^image\/(png|jpeg|webp|gif)$/.test(image.mimeType))return null;
  try{
   const schema={type:'object',required:['match','confidence','reason'],properties:{match:{type:'boolean'},confidence:{type:'number'},reason:{type:'string'}}};
   const result=await requestModel(`目标型号：${entity}；图片搜索结果标题：${candidate.title}`,
@@ -1929,8 +1942,8 @@ async function searchVerifiedProductPage(item,plan,deadline){
   // Structured product markup or a semantic image on a matching page is preferred.
   const semantic=['jsonld-product','img-semantic','itemprop-image'].includes(match.imageSource);
   if(!semantic&&match.score<95)return null;
-  const image=await materializeGroundedImage({uri:match.imageUrl});
-  if(!image)return null;
+  const image=match.image;
+  if(!isUsableProductImage(image))return null;
   const id=cacheGroundedImage(image,{sourceUrl:match.sourceUrl,title:entity});
   return {url:`/api/grounded-product-image/${id}`,source:`${new URL(match.sourceUrl).hostname} · 产品页`,sourceUrl:match.sourceUrl,
    imageVerification:semantic?'产品页面型号与图片标记匹配':'产品页面名称匹配，主图来自页面元数据'};
@@ -2323,6 +2336,40 @@ function normalizeSpaceRows(rows){
  }
  const space=normalized.find(row=>row[1]==='space');
  return [normalized[0],space||['可用空间','space','','','','1'],...normalized.slice(1).filter(row=>row[1]!=='space')];
+}
+
+function applyProductDimensions(page,plan){
+ for(const section of page.sections||[]){
+  if(section.type!=='space_simulator')continue;
+  const references=[];
+  for(const row of section.rows.slice(1)){
+   if(row[1]!=='option')continue;
+   const source=indexedProductSource(row[0]);
+   if(!source?.dimensionsCm)continue;
+   const userProvided=(plan?.sharedFacts||[]).some(fact=>fact.kind==='user'&&entityMatch(fact.statement,row[0])&&/外[形部观]尺寸|机身尺寸|产品尺寸|冰箱尺寸|型号尺寸/.test(fact.statement)&&/\d+(?:\.\d+)?\s*[×x*]\s*\d+(?:\.\d+)?\s*[×x*]\s*\d+/i.test(fact.statement));
+   if(userProvided)continue;
+   row.splice(2,3,...source.dimensionsCm.map(String));
+   references.push({entity:row[0],url:source.dimensionsSource});
+   for(const table of page.sections.filter(item=>['comparison','table'].includes(item.type))){
+    const header=table.rows?.[0]||[];
+    const key=value=>compactText(String(value||'').replace(/[（(](?:主推|备选|首选|推荐)[）)]\s*$/,''));
+    const col=header.findIndex(value=>key(value)===key(row[0]));
+    const display=source.dimensionsCm.join('×');
+    if(col>0){
+     for(const data of table.rows.slice(1))if(/外[形部观]尺寸|外[形部观]规格|机身尺寸|产品尺寸/i.test(data[0])&&/cm|厘米/i.test(data[0]))data[col]=display;
+    }else{
+     const data=table.rows.slice(1).find(item=>key(item[0])===key(row[0]));
+     const dimensionCol=header.findIndex(label=>/外[形部观]尺寸|外[形部观]规格|机身尺寸|产品尺寸/i.test(label)&&/cm|厘米/i.test(label));
+     if(data&&dimensionCol>0)data[dimensionCol]=display;
+    }
+   }
+  }
+  if(references.length){
+   section.dimensionReferences=references;
+   section.intro+=' 部分型号已按公开产品规格修正外形尺寸；其它物品与空间尺寸请实测核对。';
+  }
+ }
+ return page;
 }
 
 function parsePage(o){
@@ -2932,7 +2979,7 @@ const planPrompt=
  '理解用户真正要完成的任务，提取全部硬约束，并规划恰好七种呈现同一份最终答案的网页形态。七种形态依次对应 hand、terminal、magazine、ice、minimal、app、neon；它们只改变叙事顺序、视觉重点与交互方式，不得改变事实、计算、候选项或最终结论。sharedFacts 是统一事实账本：用户内容标 user/provided，无法核实的外部信息标 fact/unverified，假设标 assumption/unverified，计算标 calculation/provided；只有能由搜索引用元数据直接支撑的外部事实才允许最终升级为 verified；不得伪造来源、价格、库存、参数或商品详情 URL。每个形态给出适合的阅读场景、重点、相同交付目标、3至6节统一内容大纲与有效组件。当任务涉及商品推荐、产品选型、品牌型号对比时，把 product_image 作为建议组件之一。涉及后备箱、行李箱、收纳空间、货架或装载空间的尺寸适配和空间分配任务，建议 space_simulator 组件。普通上传图片主要用于理解，不默认要求把原图展示出来。严格限制文字，中文，不追问。';
 
 const pagePrompt=
- '生成一份真正完成用户任务的统一内容结果，之后会被七种界面共同渲染。必须保留全部约束，先给关键判断，再展示思考路径、可比较的信息、可执行步骤与最终选择。若任务涉及购买、品牌、产品选型或商品对比：至少列出3个有明确真实品牌及型号的不同候选项，禁止将车型、营销描述或功能描述拼成不存在的型号；优先列出能够从公开产品页核实的型号，一律将型号名称在对比表和图片记录中保持完全一致，第一款为主推；分别写清适用人群、关键区别、风险和待核实参数；优先生成type=product_image的section，位置靠近推荐结论或对比表。product_image的media为每个主要候选商品保留一条记录，entity和title写具体品牌+型号，caption写一句与需求相关的推荐理由；如果能核实官网页、品牌页或可信商品页，把页面写入sourceUrl并写明source。直接图片URL只有确认是真实可访问图片时才填写url；无法确认时url返回空字符串，不得编造，后端会继续主动搜索产品页和产品图。product_image的links中为候选项给出搜索入口，label写候选名称，query写完整品牌型号关键词，channel在official、jd、taobao中选择。系统会安全生成站内搜索链接，不得编造商品详情URL。当存在用户上传的原始图片时，必须重新直接观察图片，不得只依赖originalQuery或sharedFacts；明显可见的主体、动物、家具、设备、文字、布局、颜色和空间信息应纳入结果；看不清或无法确认的细节标“图片信息待核实”，禁止臆测。普通上传图片主要作为理解输入，除非用户明确要求展示原图，否则不要为了展示上传图片而使用image组件。image_gallery用于明确需要多图展示的任务。除product_image外，media里只能填写真实可访问的图片URL；所有media记录都必须带title、caption、source、sourceUrl、entity和factIds。所有外部事实必须来自sharedFacts；无法核实的参数或价格明确写待核实，不得伪造来源或精确数据。图片只用于视觉展示，不得把图片本身当作参数事实证据。内容要具体。calculator用rows表示输入字段，第一行固定为[名称,初值,最小值,最大值,步长,单位]；items第一项只用sum或product。comparison/table/barChart使用rows且第一行表头，barChart第二列为数字。checklist/timeline/steps/cards用items。涉及后备箱、行李、货架、收纳等实际尺寸空间适配时，必须生成 space_simulator：rows 第一行为[物品名称,角色,长度cm,宽度cm,高度cm,数量]，第一条数据行为可用空间，角色为space，随后为可选型号角色option（各型号互斥，每次仅选择一个），以及随行物品角色cargo；全部尺寸用厘米纯数字，未知填空字符串，合理估算也必须在intro明确是估算且需要核实。不能用容积或产品内部容量代替可用空间外部尺寸。允许仅有space和cargo。若用户提供尺寸优先保留。模拟器中的候选名必须与对比表和图片记录一致。未使用字段返回空数组。用中文。';
+ '生成一份真正完成用户任务的统一内容结果，之后会被七种界面共同渲染。必须保留全部约束，先给关键判断，再展示思考路径、可比较的信息、可执行步骤与最终选择。若任务涉及购买、品牌、产品选型或商品对比：至少列出3个有明确真实品牌及型号的不同候选项，禁止将车型、营销描述或功能描述拼成不存在的型号；优先列出能够从公开产品页核实的型号，一律将型号名称在对比表和图片记录中保持完全一致，第一款为主推；分别写清适用人群、关键区别、风险和待核实参数；优先生成type=product_image的section，位置靠近推荐结论或对比表。product_image的media为每个主要候选商品保留一条记录，entity和title写具体品牌+型号，caption写一句与需求相关的推荐理由；如果能核实官网页、品牌页或可信商品页，把页面写入sourceUrl并写明source。直接图片URL只有确认是真实可访问图片时才填写url；无法确认时url返回空字符串，不得编造，后端会继续主动搜索产品页和产品图。product_image的links中为候选项给出搜索入口，label写候选名称，query写完整品牌型号关键词，channel在official、jd、taobao中选择。系统会安全生成站内搜索链接，不得编造商品详情URL。当存在用户上传的原始图片时，必须重新直接观察图片，不得只依赖originalQuery或sharedFacts；明显可见的主体、动物、家具、设备、文字、布局、颜色和空间信息应纳入结果；看不清或无法确认的细节标“图片信息待核实”，禁止臆测。普通上传图片主要作为理解输入，除非用户明确要求展示原图，否则不要为了展示上传图片而使用image组件。image_gallery用于明确需要多图展示的任务。除product_image外，media里只能填写真实可访问的图片URL；所有media记录都必须带title、caption、source、sourceUrl、entity和factIds。所有外部事实必须来自sharedFacts或productReferenceDimensions给出的公开规格；可核实的外形尺寸优先使用对应型号的productReferenceDimensions，用户明确提供的实测尺寸优先保留；无法核实的参数或价格明确写待核实，不得伪造来源或精确数据。图片只用于视觉展示，不得把图片本身当作参数事实证据。内容要具体。calculator用rows表示输入字段，第一行固定为[名称,初值,最小值,最大值,步长,单位]；items第一项只用sum或product。comparison/table/barChart使用rows且第一行表头，barChart第二列为数字。checklist/timeline/steps/cards用items。涉及后备箱、行李、货架、收纳等实际尺寸空间适配时，必须生成 space_simulator：rows 第一行为[物品名称,角色,长度cm,宽度cm,高度cm,数量]，第一条数据行为可用空间，角色为space，随后为可选型号角色option（各型号互斥，每次仅选择一个），以及随行物品角色cargo；全部尺寸用厘米纯数字，未知填空字符串，合理估算也必须在intro明确是估算且需要核实。不能用容积或产品内部容量代替可用空间外部尺寸。允许仅有space和cargo。若用户提供尺寸优先保留。模拟器中的候选名必须与对比表和图片记录一致。未使用字段返回空数组。用中文。';
 
 const planQuery=
  (q,images=[])=>requestModel(
@@ -2950,6 +2997,7 @@ const generatePage=
    originalQuery:q,
    sharedConstraints:p.constraints,
    sharedFacts:p.sharedFacts,
+   productReferenceDimensions:productImageSources.filter(record=>record.dimensionsCm&&indexedProductSource(`${q} ${JSON.stringify(p)}`,[record])).map(record=>({brand:record.brands[0],model:record.model,dimensionsCm:record.dimensionsCm,sourceUrl:record.dimensionsSource})),
    contentOutline:p.variants[0].outline,
    suggestedComponents:[
     ...new Set(
@@ -3754,6 +3802,7 @@ function createServer(){
             session.query
            )
           )
+          .then(page=>applyProductDimensions(page,session.plan))
           .then(page=>
            enrichProductMedia(
             page,
@@ -3830,7 +3879,7 @@ function createServer(){
         res,
         200,
         await enrichProductMedia(
-         withProductSection,
+         applyProductDimensions(withProductSection,plan),
          plan
         )
        );
@@ -3937,5 +3986,7 @@ module.exports={
  productMatchScore,
  ensureProductImageSection,
  normalizeSpaceRows,
- indexedProductSource
+ indexedProductSource,
+ isUsableProductImage,
+ applyProductDimensions
 };

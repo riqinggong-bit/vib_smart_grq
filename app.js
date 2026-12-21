@@ -565,6 +565,7 @@ function simulatorMarkup(section){
   return `<div class="space-simulator" data-space-key="${esc(key)}">
     ${options.length?`<div class="space-options" role="group" aria-label="选择候选方案">${options.map((row,i)=>`<button type="button" data-space-option="${i}" aria-pressed="${i===selected}">${esc(row[0])}</button>`).join('')}</div>`:''}
     <p class="space-note">按实际可用矩形空间与物品外部尺寸估算，允许水平旋转，不叠放。请核实尺寸、开口及不规则结构。</p>
+    ${section.dimensionReferences?.length?`<p class="space-sources">已核对的外形尺寸来源：${section.dimensionReferences.map(ref=>`<a href="${esc(ref.url)}" target="_blank" rel="noopener noreferrer">${esc(ref.entity)}</a>`).join(' · ')}</p>`:''}
     <div class="space-fields">${entries.map((row,i)=>`<div class="space-item" data-space-row="${i}" data-role="${esc(row[1])}" data-name="${esc(row[0])}" ${row[1]==='option'&&options.indexOf(row)!==selected?'hidden':''}>
        <strong>${esc(row[0])}</strong><div>${dimensionNames.map((label,j)=>`<label>${label} (cm)<input type="number" min="0" max="10000" step="0.1" data-space-dimension="${j}" value="${esc(stored.values?.[i]?.[j]??row[j+2]??'')}" placeholder="待核实"></label>`).join('')}${row[1]==='cargo'?`<label>数量<input type="number" min="1" max="20" step="1" data-space-dimension="3" value="${esc(stored.values?.[i]?.[3]??row[5]??'1')}"></label>`:''}</div>
     </div>`).join('')}</div>

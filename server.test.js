@@ -63,3 +63,28 @@ test('public product image index requires an exact model and a matching brand',(
  assert.equal(indexedProductSource('ICECO J20L'),null);
  assert.ok(indexedProductSource('Alpicool TA55').sourceUrl.startsWith('https://'));
 });
+
+test('product images reject tiny protocol logos and narrow banners',()=>{
+ const {isUsableProductImage}=require('./server');
+ function pngHeader(width,height){
+  const bytes=Buffer.alloc(24);
+  Buffer.from('89504e470d0a1a0a','hex').copy(bytes);
+  bytes.writeUInt32BE(13,8);bytes.write('IHDR',12);bytes.writeUInt32BE(width,16);bytes.writeUInt32BE(height,20);
+  return {buffer:bytes,mimeType:'image/png'};
+ }
+ assert.equal(isUsableProductImage(pngHeader(98,98)),false);
+ assert.equal(isUsableProductImage(pngHeader(800,100)),false);
+ assert.equal(isUsableProductImage(pngHeader(255,224)),true);
+ assert.equal(isUsableProductImage({buffer:Buffer.from('not an image')}),false);
+});
+
+test('verified product dimensions update the simulator and comparison while preserving user supplied dimensions',()=>{
+ const {applyProductDimensions}=require('./server');
+ const rows=[['物品名称','角色','长度cm','宽度cm','高度cm','数量'],['后备箱','space','100','105','75','1'],['冰虎 Alpicool C20','option','57','32','32','1'],['ICECO J20','option','60','32','32','1']];
+ const page={sections:[{type:'comparison',rows:[['对比维度','冰虎 Alpicool C20','ICECO J20'],['外形尺寸(cm)','57×32×32','60×32×32']]},{type:'space_simulator',intro:'尺寸待实测。',rows}]};
+ const result=applyProductDimensions(page,{sharedFacts:[{kind:'user',statement:'ICECO J20 实测机身尺寸60×32×32厘米'}]});
+ assert.deepEqual(result.sections[1].rows[2].slice(2,5),['59.8','32','32']);
+ assert.deepEqual(result.sections[1].rows[3].slice(2,5),['60','32','32']);
+ assert.equal(result.sections[0].rows[1][1],'59.8×32×32');
+ assert.equal(result.sections[1].dimensionReferences.length,1);
+});

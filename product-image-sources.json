@@ -1,37 +1,77 @@
 [
   {
-    "brands": ["冰虎", "Alpicool"],
+    "brands": [
+      "冰虎",
+      "Alpicool"
+    ],
     "model": "TW35",
     "source": "Alpicool 官方产品规格表",
     "sourceUrl": "https://www.alpicool.com/product-165.html",
-    "imageUrl": "https://attachment.alpicool.com/attachment/20241010/c1adea93215a6cbb7b6ed2a854f7ac4e.jpg"
+    "imageUrl": "https://attachment.alpicool.com/attachment/20241010/c1adea93215a6cbb7b6ed2a854f7ac4e.jpg",
+    "dimensionsCm": [
+      64.7,
+      40,
+      44.1
+    ],
+    "dimensionsSource": "https://www.alpicool.com/product-165.html"
   },
   {
-    "brands": ["冰虎", "Alpicool"],
+    "brands": [
+      "冰虎",
+      "Alpicool"
+    ],
     "model": "C20",
     "source": "Alpicool 官方产品规格表",
     "sourceUrl": "https://www.alpicool.com/C15-20.html",
-    "imageUrl": "https://attachment.alpicool.com/attachment/20251125/6d96dd9e872b6a4e4c16b42b1a106c8d.png"
+    "imageUrl": "https://attachment.alpicool.com/attachment/20251125/6d96dd9e872b6a4e4c16b42b1a106c8d.png",
+    "dimensionsCm": [
+      59.8,
+      32,
+      32
+    ],
+    "dimensionsSource": "https://www.alpicool.com/C15-20.html"
   },
   {
-    "brands": ["冰虎", "Alpicool"],
+    "brands": [
+      "冰虎",
+      "Alpicool"
+    ],
     "model": "TA55",
     "source": "Iron Trek 商品详情页",
     "sourceUrl": "https://irontrekoverland.com/en/shop/camping-fridges/portable-refrigerators/alpicool-ta55-55l-dual-zone/",
-    "imageUrl": "https://irontrekoverland.com/wp-content/uploads/2026/11/iron-trek-4076-ta55-1200.jpg"
+    "imageUrl": "https://irontrekoverland.com/wp-content/uploads/2026/11/iron-trek-4076-ta55-1200.jpg",
+    "dimensionsCm": [
+      64.7,
+      40,
+      57
+    ],
+    "dimensionsSource": "https://www.jimnyworxsa.co.za/shop/fridges/alpicool-ta55-dual-zone-fridge-freezer/"
   },
   {
-    "brands": ["英得尔", "Indel B", "IndelB"],
+    "brands": [
+      "英得尔",
+      "Indel B",
+      "IndelB"
+    ],
     "model": "T20S",
     "source": "新浪众测 T20S 实物评测",
     "sourceUrl": "https://zhongce.sina.com.cn/article/view/32080/",
     "imageUrl": "https://zhongces3.sina.com.cn/products/201912/2459001935a227f2b45fc5d727295837.jpg"
   },
   {
-    "brands": ["ICECO", "英得尔ICECO"],
+    "brands": [
+      "ICECO",
+      "英得尔ICECO"
+    ],
     "model": "J20",
     "source": "搜狐汽车 J20 实物评测",
     "sourceUrl": "https://www.sohu.com/a/736518576_239671",
-    "imageUrl": "https://p2.itc.cn/images01/20231115/992a8f0105534840a7da9a118b15fd6e.jpeg"
+    "imageUrl": "https://p2.itc.cn/images01/20231115/992a8f0105534840a7da9a118b15fd6e.jpeg",
+    "dimensionsCm": [
+      63.6,
+      37.9,
+      29.4
+    ],
+    "dimensionsSource": "https://prod-1304828441.cos.ap-guangzhou.myqcloud.com/product/model/manual/1751447114388.pdf"
   }
 ]

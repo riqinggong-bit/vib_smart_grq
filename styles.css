@@ -4847,3 +4847,6 @@ tbody tr[data-choice]:focus{
  .comparison-thumb{width:44px;height:44px}
  .space-fields{grid-template-columns:1fr}
 }
+.space-sources{font-size:12px;color:#526b61;margin:0 0 14px}
+.space-sources a{color:#285e50;text-decoration:underline;text-underline-offset:3px}
+.start{padding-top:max(100px,10vh)}
